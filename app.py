@@ -906,63 +906,228 @@ class MainWindow(QtWidgets.QMainWindow):
         # left toolbar with text labels under icons - made wider for better layout
         left_toolbar = QtWidgets.QToolBar('Tools')
         left_toolbar.setOrientation(QtCore.Qt.Vertical)
-        left_toolbar.setIconSize(QtCore.QSize(48, 48))
-        left_toolbar.setToolButtonStyle(QtCore.Qt.ToolButtonTextUnderIcon)
-        left_toolbar.setMinimumWidth(120)  # Make toolbar wider
+        left_toolbar.setIconSize(QtCore.QSize(32, 32))  # Smaller icons
+        left_toolbar.setToolButtonStyle(QtCore.Qt.ToolButtonIconOnly)  # No text under icons
+        left_toolbar.setMinimumWidth(40)  # Compact toolbar width
+        left_toolbar.setContentsMargins(0, 0, 0, 0)  # No padding
+        
+        # Set toolbar button style to match system theme
+        left_toolbar.setStyleSheet("""
+            QToolBar {
+                border: none;
+                background: transparent;
+                padding: 0px;
+            }
+            QToolButton {
+                border: none;
+                background: transparent;
+                margin: 2px;
+                padding: 4px;
+                border-radius: 4px;
+            }
+            QToolButton:hover {
+                background: rgba(0, 0, 0, 0.1);
+            }
+            QToolButton:checked {
+                background: rgba(0, 0, 0, 0.2);
+            }
+        """)
+        
         self.addToolBar(QtCore.Qt.LeftToolBarArea, left_toolbar)
 
-        def make_square_icon(fg: str, bg: str, label: str, size=48):
+        def make_blender_style_icon(symbol: str, color: str, bg_color: str = 'transparent', size=32):  # Transparent background for system theme
+            """Create Blender-style minimalist icons"""
             pix = QtGui.QPixmap(size, size)
-            pix.fill(QtGui.QColor(bg))
+            if bg_color == 'transparent':
+                pix.fill(QtCore.Qt.transparent)
+            else:
+                pix.fill(QtGui.QColor(bg_color))
+            
             p = QtGui.QPainter(pix)
             p.setRenderHint(QtGui.QPainter.Antialiasing)
-            brush = QtGui.QBrush(QtGui.QColor(fg))
-            p.fillRect(8, 8, size - 16, size - 16, brush)
-            font = QtGui.QFont('Sans', max(10, size // 4), QtGui.QFont.Weight.Bold)
-            p.setFont(font)
-            p.setPen(QtGui.QPen(QtGui.QColor('white')))  # White text for better contrast
-            p.drawText(pix.rect(), QtCore.Qt.AlignCenter, label[:1].upper())
+            
+            # Set color and pen
+            pen = QtGui.QPen(QtGui.QColor(color))
+            pen.setWidth(2)  # Thinner lines for smaller icons
+            p.setPen(pen)
+            
+            margin = 6  # Smaller margin for 32px icons
+            inner_size = size - 2 * margin
+            
+            # Draw different symbols based on tool type
+            if symbol == 'load_image':
+                # Load image tool - folder with image icon
+                pen.setWidth(1)
+                p.setPen(pen)
+                # Folder outline
+                folder_margin = margin + 2
+                folder_width = inner_size - 4
+                folder_height = inner_size - 6
+                p.drawRect(folder_margin, folder_margin + 3, folder_width, folder_height)
+                # Folder tab
+                tab_width = folder_width // 3
+                p.drawLine(folder_margin, folder_margin + 3, folder_margin + tab_width, folder_margin + 3)
+                p.drawLine(folder_margin + tab_width, folder_margin + 3, folder_margin + tab_width, folder_margin)
+                p.drawLine(folder_margin + tab_width, folder_margin, folder_margin + tab_width + 4, folder_margin)
+                # Image rectangle inside
+                img_margin = folder_margin + 3
+                img_size = folder_width - 6
+                p.drawRect(img_margin, img_margin + 2, img_size, img_size - 4)
+                # Small mountain/landscape icon inside
+                peak_y = img_margin + (img_size - 4) // 2
+                p.drawLine(img_margin + 2, peak_y + 2, img_margin + img_size//2, peak_y - 2)
+                p.drawLine(img_margin + img_size//2, peak_y - 2, img_margin + img_size - 2, peak_y + 2)
+                
+            elif symbol == 'quad':
+                # Four corner selection tool - small squares at corners
+                corner_size = 4  # Smaller corners for 32px icons
+                # Top-left
+                p.fillRect(margin, margin, corner_size, corner_size, QtGui.QColor(color))
+                # Top-right
+                p.fillRect(size - margin - corner_size, margin, corner_size, corner_size, QtGui.QColor(color))
+                # Bottom-left  
+                p.fillRect(margin, size - margin - corner_size, corner_size, corner_size, QtGui.QColor(color))
+                # Bottom-right
+                p.fillRect(size - margin - corner_size, size - margin - corner_size, corner_size, corner_size, QtGui.QColor(color))
+                # Connecting lines
+                pen.setWidth(1)  # Thinner connecting lines
+                p.setPen(pen)
+                p.drawLine(margin + corner_size, margin + corner_size//2, size - margin - corner_size, margin + corner_size//2)
+                p.drawLine(margin + corner_size, size - margin - corner_size//2, size - margin - corner_size, size - margin - corner_size//2)
+                p.drawLine(margin + corner_size//2, margin + corner_size, margin + corner_size//2, size - margin - corner_size)
+                p.drawLine(size - margin - corner_size//2, margin + corner_size, size - margin - corner_size//2, size - margin - corner_size)
+                
+            elif symbol == 'rectify':
+                # Perspective correction - grid/straighten icon
+                pen.setWidth(1)  # Thinner lines
+                p.setPen(pen)
+                # Perspective grid - adjusted for smaller size
+                p.drawLine(margin, margin + 4, size - margin, margin)
+                p.drawLine(margin, size - margin - 4, size - margin, size - margin)
+                p.drawLine(margin + 2, margin, margin, size - margin)
+                p.drawLine(size - margin - 2, margin, size - margin, size - margin)
+                # Arrow showing straightening - smaller
+                arrow_y = size // 2
+                p.drawLine(size//2 - 4, arrow_y, size//2 + 4, arrow_y)
+                p.drawLine(size//2 + 2, arrow_y - 2, size//2 + 4, arrow_y)
+                p.drawLine(size//2 + 2, arrow_y + 2, size//2 + 4, arrow_y)
+                
+            elif symbol == 'ruler':
+                # Measurement tool - ruler icon
+                pen.setWidth(2)  # Thinner main line
+                p.setPen(pen)
+                # Main ruler line
+                p.drawLine(margin, size - margin, size - margin, margin)
+                # Tick marks - smaller
+                pen.setWidth(1)
+                p.setPen(pen)
+                for i in range(3):
+                    t = (i + 1) / 4.0
+                    x1 = margin + t * inner_size
+                    y1 = size - margin - t * inner_size
+                    offset = 2 if i % 2 == 0 else 1  # Smaller tick marks
+                    # Perpendicular tick marks
+                    dx = offset * 0.707  # cos(45°)
+                    dy = offset * 0.707  # sin(45°)
+                    p.drawLine(x1 - dx, y1 - dy, x1 + dx, y1 + dy)
+                
+            elif symbol == 'polygon':
+                # Polygon tool - pentagon shape
+                pen.setWidth(1)  # Thinner lines
+                p.setPen(pen)
+                center_x, center_y = size // 2, size // 2
+                radius = inner_size // 2 - 2  # Smaller radius
+                import math
+                points = []
+                for i in range(5):
+                    angle = -math.pi/2 + (2 * math.pi * i / 5)
+                    x = center_x + radius * math.cos(angle)
+                    y = center_y + radius * math.sin(angle)
+                    points.append(QtCore.QPoint(int(x), int(y)))
+                
+                for i in range(5):
+                    p.drawLine(points[i], points[(i + 1) % 5])
+                    
+            elif symbol == 'circle':
+                # Circle tool
+                pen.setWidth(1)  # Thinner line
+                p.setPen(pen)
+                p.drawEllipse(margin, margin, inner_size, inner_size)
+                # Center point - smaller
+                center = size // 2
+                p.fillRect(center - 1, center - 1, 2, 2, QtGui.QColor(color))
+                
+            elif symbol == 'ellipse':
+                # Ellipse tool - flattened circle
+                pen.setWidth(1)  # Thinner line
+                p.setPen(pen)
+                ellipse_margin = margin + 2  # Smaller margin
+                p.drawEllipse(ellipse_margin, margin + inner_size//4, inner_size - 4, inner_size//2)
+                # Center point - smaller
+                center_x, center_y = size // 2, size // 2
+                p.fillRect(center_x - 1, center_y - 1, 2, 2, QtGui.QColor(color))
+                
+            elif symbol == 'rectangle':
+                # Rectangle tool
+                pen.setWidth(1)  # Thinner line
+                p.setPen(pen)
+                rect_margin = margin + 2  # Smaller margin
+                p.drawRect(rect_margin, rect_margin, inner_size - 4, inner_size - 4)
+                
             p.end()
             return QtGui.QIcon(pix)
 
-        icon_quad = make_square_icon('#00C8FF', '#222222', 'Q')
-        icon_rectify = make_square_icon('#2ECC71', '#222222', 'R')
-        icon_set_size = make_square_icon('#FFD166', '#222222', 'S')
-        icon_add = make_square_icon('#FF6B6B', '#222222', 'P')  # P for Polygon
-        icon_circle = make_square_icon('#FF6B6B', '#333333', 'C')  # C for Circle
-        icon_ellipse = make_square_icon('#FF6B6B', '#444444', 'E')  # E for Ellipse
-        icon_rect = make_square_icon('#FF6B6B', '#555555', '⬜')  # Rectangle symbol
+        # Create Blender-style icons with thematic grouping
+        # FILE OPERATIONS (Purple tones)
+        icon_load = make_blender_style_icon('load_image', '#9C27B0')  # Purple - file operations
+        
+        # IMAGE PROCESSING TOOLS (Blue tones)
+        icon_quad = make_blender_style_icon('quad', '#4FC3F7')      # Light blue - selection
+        icon_rectify = make_blender_style_icon('rectify', '#29B6F6') # Blue - transformation
+        
+        # MEASUREMENT TOOLS (Orange/Yellow tones) 
+        icon_set_size = make_blender_style_icon('ruler', '#FFB74D')  # Orange - measurement
+        
+        # CONTOUR TOOLS (Green tones)
+        icon_add = make_blender_style_icon('polygon', '#66BB6A')     # Green - polygon
+        icon_circle = make_blender_style_icon('circle', '#4CAF50')   # Green - circle
+        icon_ellipse = make_blender_style_icon('ellipse', '#388E3C') # Dark green - ellipse
+        icon_rect = make_blender_style_icon('rectangle', '#2E7D32')  # Dark green - rectangle
 
-        # actions
+        # actions with text-only tooltips
+        self.action_load = QtGui.QAction(icon_load, 'Load', self)
+        self.action_load.setToolTip('Load image file')
+        self.action_load.triggered.connect(self.load_image_dialog)
+        
         self.action_quad = QtGui.QAction(icon_quad, 'Quad', self)
-        self.action_quad.setToolTip('Select Quad (1)')
+        self.action_quad.setToolTip('Select perspective corners')
         self.action_quad.setCheckable(True)
 
         self.action_rectify = QtGui.QAction(icon_rectify, 'Rectify', self)
-        self.action_rectify.setToolTip('Rectify the image (2)')
+        self.action_rectify.setToolTip('Correct perspective distortion')
         self.action_rectify.triggered.connect(self.on_rectify)
 
         self.action_set_size = QtGui.QAction(icon_set_size, 'Set Size', self)
-        self.action_set_size.setToolTip('Set Size (3)')
+        self.action_set_size.setToolTip('Measure and set scale')
         self.action_set_size.setCheckable(True)
 
         self.action_add_contour = QtGui.QAction(icon_add, 'Polygon', self)
-        self.action_add_contour.setToolTip('Add Polygon Contour (4)')
+        self.action_add_contour.setToolTip('Draw polygon contour')
         self.action_add_contour.setCheckable(True)
         self.action_add_contour.setEnabled(False)
 
         self.action_add_circle = QtGui.QAction(icon_circle, 'Circle', self)
-        self.action_add_circle.setToolTip('Add Circle Contour (5)')
+        self.action_add_circle.setToolTip('Draw circle contour')
         self.action_add_circle.setCheckable(True)
         self.action_add_circle.setEnabled(False)
 
         self.action_add_ellipse = QtGui.QAction(icon_ellipse, 'Ellipse', self)
-        self.action_add_ellipse.setToolTip('Add Ellipse Contour (6)')
+        self.action_add_ellipse.setToolTip('Draw ellipse contour')
         self.action_add_ellipse.setCheckable(True)
         self.action_add_ellipse.setEnabled(False)
 
         self.action_add_rect = QtGui.QAction(icon_rect, 'Rectangle', self)
-        self.action_add_rect.setToolTip('Add Rectangle Contour (7)')
+        self.action_add_rect.setToolTip('Draw rectangle contour')
         self.action_add_rect.setCheckable(True)
         self.action_add_rect.setEnabled(False)
 
@@ -991,6 +1156,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.action_add_ellipse.toggled.connect(lambda checked: set_contour_mode('ellipse', checked))
         self.action_add_rect.toggled.connect(lambda checked: set_contour_mode('rectangle', checked))
 
+        left_toolbar.addAction(self.action_load)
+        left_toolbar.addSeparator()  # Visual separator after file operations
         left_toolbar.addAction(self.action_quad)
         left_toolbar.addAction(self.action_rectify)
         left_toolbar.addAction(self.action_set_size)
@@ -1001,6 +1168,7 @@ class MainWindow(QtWidgets.QMainWindow):
         left_toolbar.addAction(self.action_add_rect)
 
         # keyboard shortcuts
+        self.action_load.setShortcut('Ctrl+O')
         self.action_quad.setShortcut('1')
         self.action_rectify.setShortcut('2')
         self.action_set_size.setShortcut('3')

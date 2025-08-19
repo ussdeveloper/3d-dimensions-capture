@@ -1,5 +1,72 @@
 # Change Record
 
+## 2025-01-19 22:50 UTC - Added Load Image Button to Toolbar
+**Description:** Added Load Image button as first item in left toolbar with custom folder icon
+**Files Modified:**
+- `app.py` - Created new 'load_image' symbol in make_blender_style_icon function
+- `app.py` - Added purple-themed folder icon with mountain landscape inside (#9C27B0)
+- `app.py` - Created action_load QAction connected to load_image_dialog function
+- `app.py` - Added Load Image button as first toolbar item with separator
+- `app.py` - Added Ctrl+O keyboard shortcut for quick file loading
+
+**Key Changes:**
+- New icon design: folder outline with tab + landscape image inside
+- Color theming: purple (#9C27B0) for file operations category
+- Toolbar order: Load Image → separator → Quad → Rectify → Set Size → separator → Contours
+- Tooltip: "Load image file" with Ctrl+O shortcut
+- Direct connection to existing load_image_dialog functionality
+- Visual separation between file operations and image processing tools
+
+## 2025-01-19 22:45 UTC - Unified Toolbar Background with System Theme
+**Description:** Synchronized left toolbar background with menu and right panel using system theme
+**Files Modified:**
+- `app.py` - Changed toolbar background from dark (#383838) to transparent (system default)
+- `app.py` - Updated hover/active states to use subtle transparency instead of fixed colors
+- `app.py` - Modified icon background from dark (#2F2F2F) to transparent for better integration
+- `app.py` - Added proper transparent background handling in QPixmap with Qt.transparent
+
+**Key Changes:**
+- Toolbar background: dark (#383838) → transparent (matches Fusion theme)
+- Button hover: solid gray (#484848) → transparent overlay (rgba(0,0,0,0.1))
+- Button active: solid gray (#5A5A5A) → transparent overlay (rgba(0,0,0,0.2))  
+- Icon backgrounds: now transparent for seamless toolbar integration
+- Visual consistency: left toolbar now matches menu bar and right panel appearance
+
+## 2025-01-19 22:40 UTC - Compact Toolbar with Minimalist Design
+**Description:** Optimized toolbar to compact size with smaller icons, no labels, and minimal spacing
+**Files Modified:**
+- `app.py` - Reduced icon size from 48px to 32px with proportional element scaling
+- `app.py` - Removed text labels under icons (ToolButtonIconOnly style)
+- `app.py` - Minimized toolbar width to 40px and optimized button margins (2px)
+- `app.py` - Simplified tooltips to show only functionality description
+- `app.py` - Added custom toolbar CSS for hover/active states with proper spacing
+
+**Key Changes:**
+- Icon size: 48px → 32px with thinner lines (2px → 1px for details)
+- Toolbar width: 120px → 40px (compact vertical layout)
+- Button margins: 2px with 4px padding for comfortable clicking
+- Tooltips: clean text without keyboard shortcuts
+- Visual feedback: hover (#484848) and active (#5A5A5A) states
+- All geometric elements proportionally scaled for 32px canvas
+
+## 2025-01-19 22:35 UTC - Blender-Style Toolbar Icons & Thematic Grouping
+**Description:** Redesigned toolbar with Blender-style minimalist icons and thematic color grouping
+**Files Modified:**
+- `app.py` - Replaced make_square_icon with make_blender_style_icon function
+- `app.py` - Created custom vector icons for each tool: quad corners, perspective grid, ruler, polygon, circle, ellipse, rectangle
+- `app.py` - Implemented thematic color coding: blue for image processing, orange for measurement, green for contours
+- `app.py` - Enhanced tooltips with descriptive text and keyboard shortcuts
+
+**Key Changes:**
+- Quad tool: Four corner squares with connecting lines (light blue)
+- Rectify tool: Perspective grid with straightening arrow (blue) 
+- Set Size tool: Ruler with tick marks (orange)
+- Polygon tool: Pentagon shape (green)
+- Circle tool: Circle with center point (green)
+- Ellipse tool: Flattened ellipse with center (dark green)
+- Rectangle tool: Clean rectangle outline (dark green)
+- All icons use consistent 2-3px line weights and Blender-style minimalism
+
 ## 2025-01-19 22:25 UTC - Expanded STL Preview Viewport
 **Description:** Removed bottom controls text and expanded 3D viewport to utilize full window height
 **Files Modified:**
