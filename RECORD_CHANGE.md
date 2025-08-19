@@ -1,5 +1,18 @@
 # Change Record
 
+## 2025-01-19 22:25 UTC - Expanded STL Preview Viewport
+**Description:** Removed bottom controls text and expanded 3D viewport to utilize full window height
+**Files Modified:**
+- `app.py` - Removed status_label with controls text from STL preview window layout
+- `app.py` - Redirected status messages to info_label instead of removed status_label
+- `app.py` - Increased default STL preview window size from 600x500 to 800x600
+
+**Key Changes:**
+- STL 3D viewport now uses full available height (no bottom text bar)
+- Controls are intuitive (left drag = rotate, wheel = zoom) - no text needed
+- Larger default window size for better 3D object viewing
+- Status messages now display in top info bar instead of bottom
+
 ## 2025-01-19 22:15 UTC - Enhanced STL Preview with Per-Object Colors & Mouse Zoom
 **Description:** Implemented unique colors for each contour/layer object in STL preview and fixed mouse wheel zoom
 **Files Modified:**

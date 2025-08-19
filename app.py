@@ -1744,7 +1744,7 @@ class STLPreviewWindow(QtWidgets.QDialog):
             self.setWindowTitle('STL Preview - Info View (OpenGL not available)')
             
         self.setModal(False)
-        self.resize(600, 500)
+        self.resize(800, 600)  # Larger default size for better 3D viewing
         
         layout = QtWidgets.QVBoxLayout(self)
         
@@ -1781,15 +1781,8 @@ class STLPreviewWindow(QtWidgets.QDialog):
             
         layout.addWidget(self.preview_widget)
         
-        # Enhanced status with controls info
-        if OPENGL_AVAILABLE:
-            controls_text = "Controls: Left mouse drag to rotate, Mouse wheel to zoom"
-        else:
-            controls_text = "Fallback mode: Mouse controls simulate rotation for info display"
-            
-        self.status_label = QtWidgets.QLabel(controls_text)
-        self.status_label.setStyleSheet("color: #888; font-size: 10px; padding: 4px;")
-        layout.addWidget(self.status_label)
+        # Remove status label to give more space to 3D viewport
+        # Controls are intuitive: left drag = rotate, mouse wheel = zoom
         
     def set_contours(self, contours, pixels_per_mm=None):
         """Generate STL mesh from contours"""
@@ -1806,7 +1799,7 @@ class STLPreviewWindow(QtWidgets.QDialog):
             else:
                 self.info_label.setText("trimesh not available - install with: pip install trimesh")
         except Exception as e:
-            self.status_label.setText(f"STL generation failed: {e}")
+            self.info_label.setText(f"STL generation failed: {e}")
             
     def generate_trimesh_stl(self, contours, pixels_per_mm):
         """Generate 3D mesh from contours using trimesh"""
@@ -1897,7 +1890,7 @@ class STLPreviewWindow(QtWidgets.QDialog):
                 pixels_per_mm = main_window.pixels_per_mm
                 self.set_contours(contours, pixels_per_mm)
         except Exception as e:
-            self.status_label.setText(f"Refresh failed: {e}")
+            self.info_label.setText(f"Refresh failed: {e}")
             
     def export_stl(self):
         """Export STL file"""
@@ -1910,7 +1903,7 @@ class STLPreviewWindow(QtWidgets.QDialog):
                 self, "Export STL", "model.stl", "STL Files (*.stl)")
             if filename:
                 self.preview_widget.mesh.export(filename)
-                self.status_label.setText(f"STL exported to {filename}")
+                self.info_label.setText(f"STL exported to {filename}")
         except Exception as e:
             QtWidgets.QMessageBox.warning(self, "Export STL", f"Export failed: {e}")
 
