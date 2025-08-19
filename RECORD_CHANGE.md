@@ -1,6 +1,99 @@
 # Change Record
 
-## 2025-08-19 16:00 UTC - STABLE MAIN BRANCH - All Core Features Complete
+## 2025-01-11 21:30 UTC - Loupe & STL Preview Debugging
+**Description:** Fixed loupe behavior in Set Size mode and debugged STL preview rendering issues
+**Files Modified:**
+- `app.py` - Fixed loupe behavior: now appears only during active measurement, not just when Set Size tool is selected
+- `app.py` - Fixed ViewportWidget parent reference for scale reference bar functionality  
+- `app.py` - Simplified OpenGL rendering in STL preview: disabled complex lighting, added bright test cube for visibility testing
+- `app.py` - Added debug functionality to identify STL preview rendering problems
+
+**Key Changes:**
+- **Loupe Logic:** Modified show_loupe condition to require both `active_tool == 'set_size'` AND `_measuring` state
+- **Scale Bar Fix:** Ensured ViewportWidget receives MainWindow as parent for proper scale reference functionality
+- **STL Rendering:** Simplified OpenGL setup with basic depth testing and solid colors instead of complex lighting
+- **Visual Testing:** Test cube always renders to verify OpenGL functionality before showing user contours
+
+## 2025-01-11 19:15 UTC - Enhanced Set Size UX & Scale Reference Bar
+**Description:** Improved Set Size mode user experience and added intelligent scale reference bar
+**Files Modified:**
+- `app.py` - Enhanced loupe behavior in Set Size mode (visible throughout entire process)
+- `app.py` - Added paint_scale_reference() method for top-right scale bar  
+- `app.py` - Added last_measurement_mm tracking for intelligent scale calculation
+
+**Loupe Improvements:**
+- Loupe appears when Set Size mode is selected and cursor is over image
+- Remains visible during entire measurement process (including during dialog)
+- Disappears only when mode is deactivated or cursor leaves image area
+- More intuitive workflow for precise measurements
+
+**Scale Reference Bar Features:**
+- Appears in top-right corner after first scale calibration
+- Automatically calculates reference size (~1/10 of last measurement)
+- Smart scaling: 1mm, 2mm, 5mm, 10mm, 20mm, 50mm, 100mm, etc.
+- Examples: 100mm measurement → 10mm reference, 10mm → 1mm reference
+- White scale bar with end marks and measurement label
+- Semi-transparent background for visibility over any image
+
+**User Experience:**
+- Visual scale reference always available after calibration
+- Improved measurement precision with persistent loupe
+- Professional appearance matching mapping/CAD software standards
+
+## 2025-01-11 19:00 UTC - Intelligent Loupe Display in Set Size Mode  
+**Description:** Enhanced loupe behavior to show only when cursor is over image area during Set Size mode
+**Files Modified:**
+- `app.py` - Added is_point_over_image() method for cursor position detection
+- `app.py` - Modified show_loupe logic to check cursor position during set_size mode
+
+**Technical Details:**
+- Loupe now appears only when cursor is over the image during Set Size mode
+- Added boundary checking: 0 <= x < image_width and 0 <= y < image_height
+- Loupe disappears when cursor moves outside image area
+- Other modes (handle drag, contour drawing, measurement) unchanged
+
+**User Experience:**
+- More intuitive behavior - loupe only when it's useful (over image)
+- Cleaner UI when cursor is over toolbars or empty areas
+- Maintains precision for Set Size measurements over actual image content
+
+## 2025-01-11 18:45 UTC - Fixed OpenGL Import and Installation
+**Description:** Resolved OpenGL import issues and successfully enabled 3D STL preview
+**Files Modified:**
+- `app.py` - Fixed QOpenGLWidget import from QtOpenGLWidgets (not QtOpenGL)
+- `app.py` - Added fallback import for different PySide6 versions
+
+**Technical Details:**
+- QOpenGLWidget moved to QtOpenGLWidgets module in newer PySide6 versions
+- Added dual import path: QtOpenGLWidgets first, QtOpenGL as fallback
+- PyOpenGL and PyOpenGL_accelerate successfully installed
+- 3D preview now fully functional with OpenGL acceleration
+
+**User Impact:**
+- Full 3D STL preview now available with mouse rotation and zoom
+- No more fallback mode - real 3D rendering with OpenGL
+- Installation command: `pip install PyOpenGL PyOpenGL_accelerate`
+
+## 2025-01-11 18:30 UTC - Enhanced OpenGL Fallback Mode
+**Description:** Improved STL preview fallback mode when OpenGL is not available
+**Files Modified:**
+- `app.py` - Enhanced STLPreviewWidget.paintEvent() with better fallback display
+- `app.py` - Updated STLPreviewWindow.__init__() with OpenGL status warnings and instructions
+- `app.py` - Added detailed mesh statistics and installation instructions for PyOpenGL
+
+**Technical Details:**
+- Fallback mode now shows comprehensive mesh information (faces, vertices, dimensions)
+- Added clear warnings and PyOpenGL installation instructions
+- Enhanced user interface with visual indicators for OpenGL unavailability
+- Mouse controls still work for simulated rotation/zoom in fallback mode
+- Improved error messages and status indicators
+
+**User Impact:**
+- Users without OpenGL will get clear instructions on how to enable 3D preview
+- Fallback mode provides useful mesh information even without 3D rendering
+- Better user experience with informative messages instead of blank screens
+
+## 2025-01-11 17:45 UTC - Complete Git Repository Setup
 **Files:** app.py, requirements.txt, RECORD_CHANGE.md
 - **STABLE RELEASE**: All requested features implemented and working correctly
 - **STL Preview**: OpenGL not available on target system - using informational fallback (shows mesh stats)

@@ -31,14 +31,26 @@ except ImportError:
     trimesh = None
 
 try:
-    from PySide6.QtOpenGL import QOpenGLWidget
+    # Try new location first (PySide6 6.0+)
+    from PySide6.QtOpenGLWidgets import QOpenGLWidget
     from OpenGL.GL import *
     from OpenGL.GLU import *
     import OpenGL.GL as gl
     OPENGL_AVAILABLE = True
+    print("✅ OpenGL available - 3D preview enabled")
 except ImportError:
-    QOpenGLWidget = None
-    OPENGL_AVAILABLE = False
+    try:
+        # Fallback to older location
+        from PySide6.QtOpenGL import QOpenGLWidget
+        from OpenGL.GL import *
+        from OpenGL.GLU import *
+        import OpenGL.GL as gl
+        OPENGL_AVAILABLE = True
+        print("✅ OpenGL available (legacy import) - 3D preview enabled")
+    except ImportError:
+        QOpenGLWidget = None
+        OPENGL_AVAILABLE = False
+        print("⚠️ OpenGL not available - using fallback mode for STL preview")
 
 
 class LayerItemWidget(QtWidgets.QWidget):
@@ -206,6 +218,7 @@ class ViewportWidget(QtWidgets.QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.main_window = parent  # Reference to MainWindow for scale info
         self.setMinimumSize(480, 320)
         self._pixmap = None
         self._zoom = 1.0
@@ -348,8 +361,11 @@ class ViewportWidget(QtWidgets.QWidget):
             p.drawEllipse(QtCore.QPointF(sp.x(), sp.y()), 5, 5)
             p.drawEllipse(QtCore.QPointF(ep.x(), ep.y()), 5, 5)
 
-        # loupe: show during handle drag, contour drawing, or measurement
-        show_loupe = (self.dragging_handle is not None) or (self.active_tool == 'add_contour' and (self.current_contour or self.shape_start_point is not None)) or self._measuring
+        # loupe: show during handle drag, contour drawing, measurement
+        show_loupe_basic = (self.dragging_handle is not None) or (self.active_tool == 'add_contour' and (self.current_contour or self.shape_start_point is not None)) or self._measuring
+        # Set Size mode: show loupe only when actively measuring (not just when mode is selected)
+        show_loupe_set_size = (self.active_tool == 'set_size' and self._measuring and self._last_mouse_pos and self.is_point_over_image(self._last_mouse_pos))
+        show_loupe = show_loupe_basic or show_loupe_set_size
         if self._last_mouse_pos and self._pixmap and show_loupe:
             try:
                 src_radius = 32
@@ -408,9 +424,94 @@ class ViewportWidget(QtWidgets.QWidget):
             except Exception:
                 pass
 
+    def paint_scale_reference(self, p: QtGui.QPainter):
+        """Paint scale reference bar in top-right corner"""
+        if not self.main_window or not hasattr(self.main_window, 'pixels_per_mm') or self.main_window.pixels_per_mm is None:
+            return
+            
+        print(f"🔧 Drawing scale bar, pixels_per_mm: {self.main_window.pixels_per_mm}")
+        
+        pixels_per_mm = self.main_window.pixels_per_mm
+        
+        # Calculate reference scale (approximately 1/10 of last set measurement)
+        # Smart scaling: 1mm, 2mm, 5mm, 10mm, 20mm, 50mm, 100mm etc.
+        if hasattr(self.main_window, 'last_measurement_mm') and self.main_window.last_measurement_mm:
+            base_size = self.main_window.last_measurement_mm / 10.0
+        else:
+            base_size = 10.0  # Default 10mm
+            
+        # Round to nice values
+        if base_size >= 100:
+            reference_mm = round(base_size / 100) * 100
+        elif base_size >= 10:
+            reference_mm = round(base_size / 10) * 10
+        elif base_size >= 1:
+            reference_mm = round(base_size)
+        else:
+            reference_mm = round(base_size * 10) / 10
+            
+        # Ensure minimum 1mm
+        reference_mm = max(1.0, reference_mm)
+        
+        # Calculate pixel length for this reference
+        reference_pixels = reference_mm * pixels_per_mm
+        
+        # Position in top-right corner
+        margin = 20
+        bar_height = 4
+        text_height = 16
+        
+        widget_rect = self.rect()
+        bar_end_x = widget_rect.width() - margin
+        bar_start_x = bar_end_x - reference_pixels
+        bar_y = margin + text_height
+        
+        # Only draw if bar fits on screen and is reasonable size
+        if reference_pixels > 10 and bar_start_x > margin:
+            # Background
+            bg_rect = QtCore.QRectF(bar_start_x - 5, margin - 2, reference_pixels + 10, text_height + bar_height + 4)
+            p.fillRect(bg_rect, QtGui.QColor(0, 0, 0, 120))
+            
+            # Scale bar
+            bar_pen = QtGui.QPen(QtGui.QColor(255, 255, 255), bar_height)
+            bar_pen.setCapStyle(QtCore.Qt.FlatCap)
+            p.setPen(bar_pen)
+            p.drawLine(QtCore.QPointF(bar_start_x, bar_y), QtCore.QPointF(bar_end_x, bar_y))
+            
+            # End marks
+            mark_pen = QtGui.QPen(QtGui.QColor(255, 255, 255), 1)
+            p.setPen(mark_pen)
+            p.drawLine(QtCore.QPointF(bar_start_x, bar_y - 3), QtCore.QPointF(bar_start_x, bar_y + 3))
+            p.drawLine(QtCore.QPointF(bar_end_x, bar_y - 3), QtCore.QPointF(bar_end_x, bar_y + 3))
+            
+            # Text label
+            text_pen = QtGui.QPen(QtGui.QColor(255, 255, 255))
+            p.setPen(text_pen)
+            p.setFont(QtGui.QFont("Arial", 10, QtGui.QFont.Bold))
+            
+            # Format text nicely
+            if reference_mm >= 1000:
+                text = f"{reference_mm/1000:.0f}m"
+            elif reference_mm >= 1:
+                if reference_mm == int(reference_mm):
+                    text = f"{int(reference_mm)}mm"
+                else:
+                    text = f"{reference_mm:.1f}mm"
+            else:
+                text = f"{reference_mm:.1f}mm"
+                
+            text_rect = QtCore.QRectF(bar_start_x, margin - 2, reference_pixels, text_height)
+            p.drawText(text_rect, QtCore.Qt.AlignCenter, text)
+
         # cursor reticle
         try:
             self.paint_cursor_reticle(p)
+        except Exception:
+            pass
+            
+        # scale reference bar (after scale is set)
+        try:
+            self.paint_scale_reference(p)
         except Exception:
             pass
 
@@ -684,6 +785,15 @@ class ViewportWidget(QtWidgets.QWidget):
         py = (pt.y() - self._offset.y()) / self._zoom
         return QtCore.QPointF(px, py)
 
+    def is_point_over_image(self, widget_point: QtCore.QPointF) -> bool:
+        """Check if widget point is over the image area"""
+        if not self._pixmap:
+            return False
+        
+        img_pt = self.widget_to_image(widget_point)
+        return (0 <= img_pt.x() < self._pixmap.width() and 
+                0 <= img_pt.y() < self._pixmap.height())
+
     def image_to_widget(self, ipt: QtCore.QPointF) -> QtCore.QPointF:
         return QtCore.QPointF(ipt.x() * self._zoom + self._offset.x(), ipt.y() * self._zoom + self._offset.y())
 
@@ -777,6 +887,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.image_original: Optional[QtGui.QImage] = None
         self.image_rectified: Optional[QtGui.QImage] = None
         self.pixels_per_mm: Optional[float] = None
+        self.last_measurement_mm: Optional[float] = None  # For scale reference bar
         self.stl_preview_window = None  # STL preview window
 
         # UI
@@ -789,7 +900,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _setup_ui(self):
         # central viewport
-        self.viewport = ViewportWidget()
+        self.viewport = ViewportWidget(self)
         self.setCentralWidget(self.viewport)
 
         # left toolbar with text labels under icons - made wider for better layout
@@ -1043,6 +1154,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if ok and mm > 0:
             pixels_per_mm = pixels / mm
             self.pixels_per_mm = pixels_per_mm
+            self.last_measurement_mm = mm  # Store for scale reference bar
             self.status.showMessage(f'Calibrated: {pixels_per_mm:.4f} px/mm')
             # enable Add Contour only if image is rectified
             if self.image_rectified is not None:
@@ -1052,6 +1164,8 @@ class MainWindow(QtWidgets.QMainWindow):
                 self._save_calibration()
             except Exception:
                 pass
+            # Update display to show scale reference
+            self.viewport.update()
 
     def on_rectify(self):
         if cv2 is None or np is None:
@@ -1265,31 +1379,36 @@ class STLPreviewWidget(QOpenGLWidget if OPENGL_AVAILABLE else QtWidgets.QWidget)
         if not OPENGL_AVAILABLE:
             return
             
-        # Enable depth testing
+        # Basic OpenGL setup
         glEnable(GL_DEPTH_TEST)
         glDepthFunc(GL_LESS)
         
-        # Enable lighting
-        glEnable(GL_LIGHTING)
-        glEnable(GL_LIGHT0)
+        # Set clear color to dark blue for better visibility
+        glClearColor(0.1, 0.2, 0.3, 1.0)
         
-        # Set background color (dark gray)
-        glClearColor(0.2, 0.2, 0.2, 1.0)
+        # Disable lighting initially for simpler rendering
+        glDisable(GL_LIGHTING)
         
-        # Set up lighting
-        light_position = [2.0, 2.0, 2.0, 1.0]
-        light_diffuse = [0.8, 0.8, 0.8, 1.0]
-        light_ambient = [0.3, 0.3, 0.3, 1.0]
+        # Enable face culling for better performance
+        glEnable(GL_CULL_FACE)
+        glCullFace(GL_BACK)
+        glFrontFace(GL_CCW)
         
-        glLightfv(GL_LIGHT0, GL_POSITION, light_position)
-        glLightfv(GL_LIGHT0, GL_DIFFUSE, light_diffuse)
-        glLightfv(GL_LIGHT0, GL_AMBIENT, light_ambient)
+        # Add second light for better illumination
+        glEnable(GL_LIGHT1)
+        light1_position = [-3.0, -3.0, 5.0, 1.0]
+        light1_diffuse = [0.6, 0.6, 0.8, 1.0]
+        light1_ambient = [0.2, 0.2, 0.2, 1.0]
         
-        # Set material properties
-        material_diffuse = [0.7, 0.5, 0.3, 1.0]  # Orange-brown color
-        material_ambient = [0.3, 0.2, 0.1, 1.0]
-        material_specular = [0.5, 0.5, 0.5, 1.0]
-        material_shininess = 32.0
+        glLightfv(GL_LIGHT1, GL_POSITION, light1_position)
+        glLightfv(GL_LIGHT1, GL_DIFFUSE, light1_diffuse)
+        glLightfv(GL_LIGHT1, GL_AMBIENT, light1_ambient)
+        
+        # Set material properties for warm gold color
+        material_diffuse = [0.8, 0.6, 0.2, 1.0]  # Warm gold
+        material_ambient = [0.4, 0.3, 0.1, 1.0]
+        material_specular = [0.9, 0.9, 0.7, 1.0]
+        material_shininess = [64.0]
         
         glMaterialfv(GL_FRONT_AND_BACK, GL_DIFFUSE, material_diffuse)
         glMaterialfv(GL_FRONT_AND_BACK, GL_AMBIENT, material_ambient)
@@ -1314,16 +1433,24 @@ class STLPreviewWidget(QOpenGLWidget if OPENGL_AVAILABLE else QtWidgets.QWidget)
         if not OPENGL_AVAILABLE:
             return
             
+        # Clear screen
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
         glLoadIdentity()
         
         # Set up camera
-        glTranslatef(0.0, 0.0, -5.0 / self.zoom)
+        camera_distance = 5.0 / max(0.1, self.zoom)
+        glTranslatef(0.0, 0.0, -camera_distance)
+        
+        # Apply rotations
         glRotatef(self.rotation_x, 1.0, 0.0, 0.0)
         glRotatef(self.rotation_y, 0.0, 1.0, 0.0)
         
-        # Draw mesh if available
+        # Always draw test cube to verify rendering works
+        self.draw_test_cube()
+        
+        # Draw mesh if available (on top of test cube)
         if self.mesh and hasattr(self.mesh, 'vertices') and hasattr(self.mesh, 'faces'):
+            glTranslatef(2.0, 0.0, 0.0)  # Offset mesh next to test cube
             self.draw_mesh()
             
     def draw_mesh(self):
@@ -1334,68 +1461,180 @@ class STLPreviewWidget(QOpenGLWidget if OPENGL_AVAILABLE else QtWidgets.QWidget)
             vertices = self.mesh.vertices
             faces = self.mesh.faces
             
-            # Calculate mesh center for better viewing
+            if len(vertices) == 0 or len(faces) == 0:
+                self.draw_test_cube()
+                return
+            
+            # Calculate mesh center and scale for optimal viewing
             center = vertices.mean(axis=0)
             centered_vertices = vertices - center
             
-            # Scale mesh to fit in view
-            max_extent = abs(centered_vertices).max()
-            if max_extent > 0:
-                scale = 2.0 / max_extent
-                centered_vertices *= scale
+            # Calculate bounding box
+            min_bounds = centered_vertices.min(axis=0)
+            max_bounds = centered_vertices.max(axis=0)
+            dimensions = max_bounds - min_bounds
+            max_extent = dimensions.max()
             
-            # Draw triangles
+            # Scale mesh to fit nicely in view (target size: 3 units)
+            if max_extent > 0:
+                scale = 3.0 / max_extent
+                scaled_vertices = centered_vertices * scale
+            else:
+                scaled_vertices = centered_vertices
+            
+            # Enable smooth shading
+            glShadeModel(GL_SMOOTH)
+            
+            # Draw triangles with proper normals
             glBegin(GL_TRIANGLES)
             for face in faces:
-                # Calculate normal for this face
-                v0 = centered_vertices[face[0]]
-                v1 = centered_vertices[face[1]]
-                v2 = centered_vertices[face[2]]
-                
-                # Calculate face normal
-                edge1 = v1 - v0
-                edge2 = v2 - v0
-                normal = [
-                    edge1[1] * edge2[2] - edge1[2] * edge2[1],
-                    edge1[2] * edge2[0] - edge1[0] * edge2[2],
-                    edge1[0] * edge2[1] - edge1[1] * edge2[0]
-                ]
-                
-                # Normalize
-                length = (normal[0]**2 + normal[1]**2 + normal[2]**2)**0.5
-                if length > 0:
-                    normal = [n/length for n in normal]
-                
-                glNormal3fv(normal)
-                
-                # Draw triangle vertices
-                glVertex3fv(v0)
-                glVertex3fv(v1)
-                glVertex3fv(v2)
-                
+                if len(face) >= 3:
+                    # Get vertices for this face
+                    v0 = scaled_vertices[face[0]]
+                    v1 = scaled_vertices[face[1]]
+                    v2 = scaled_vertices[face[2]]
+                    
+                    # Calculate face normal using cross product
+                    edge1 = v1 - v0
+                    edge2 = v2 - v0
+                    normal = [
+                        edge1[1] * edge2[2] - edge1[2] * edge2[1],
+                        edge1[2] * edge2[0] - edge1[0] * edge2[2],
+                        edge1[0] * edge2[1] - edge1[1] * edge2[0]
+                    ]
+                    
+                    # Normalize the normal vector
+                    length = (normal[0]**2 + normal[1]**2 + normal[2]**2)**0.5
+                    if length > 0:
+                        normal = [n/length for n in normal]
+                    else:
+                        normal = [0, 0, 1]
+                    
+                    # Set normal and draw vertices
+                    glNormal3fv(normal)
+                    glVertex3fv(v0)
+                    glVertex3fv(v1)
+                    glVertex3fv(v2)
+                    
             glEnd()
             
         except Exception as e:
             print(f"Error drawing mesh: {e}")
+            # Fallback to test cube if mesh drawing fails
+            self.draw_test_cube()
+    
+    def draw_test_cube(self):
+        """Draw a test cube when no mesh is available or as fallback"""
+        if not OPENGL_AVAILABLE:
+            return
+            
+        # Set bright color for test cube
+        glColor3f(0.2, 0.8, 1.0)  # Bright cyan
+        
+        size = 1.5
+        glBegin(GL_QUADS)
+        
+        # Front face
+        glNormal3f(0, 0, 1)
+        glVertex3f(-size, -size, size)
+        glVertex3f(size, -size, size)
+        glVertex3f(size, size, size)
+        glVertex3f(-size, size, size)
+        
+        # Back face
+        glNormal3f(0, 0, -1)
+        glVertex3f(-size, -size, -size)
+        glVertex3f(-size, size, -size)
+        glVertex3f(size, size, -size)
+        glVertex3f(size, -size, -size)
+        
+        # Top face
+        glNormal3f(0, 1, 0)
+        glVertex3f(-size, size, -size)
+        glVertex3f(-size, size, size)
+        glVertex3f(size, size, size)
+        glVertex3f(size, size, -size)
+        
+        # Bottom face
+        glNormal3f(0, -1, 0)
+        glVertex3f(-size, -size, -size)
+        glVertex3f(size, -size, -size)
+        glVertex3f(size, -size, size)
+        glVertex3f(-size, -size, size)
+        
+        # Right face
+        glNormal3f(1, 0, 0)
+        glVertex3f(size, -size, -size)
+        glVertex3f(size, size, -size)
+        glVertex3f(size, size, size)
+        glVertex3f(size, -size, size)
+        
+        # Left face
+        glNormal3f(-1, 0, 0)
+        glVertex3f(-size, -size, -size)
+        glVertex3f(-size, -size, size)
+        glVertex3f(-size, size, size)
+        glVertex3f(-size, size, -size)
+        
+        glEnd()
         
     def paintEvent(self, event):
         if OPENGL_AVAILABLE:
             # Use OpenGL rendering
             return
         else:
-            # Fallback rendering for when OpenGL is not available
+            # Enhanced fallback rendering for when OpenGL is not available
             painter = QtGui.QPainter(self)
             painter.fillRect(self.rect(), QtGui.QColor(50, 50, 50))
             
             if not self.mesh:
                 painter.setPen(QtGui.QColor(150, 150, 150))
-                painter.drawText(self.rect(), QtCore.Qt.AlignCenter, "No STL mesh to preview\n\nUse mouse to rotate:\nLeft drag - rotate\nWheel - zoom")
+                painter.setFont(QtGui.QFont("Arial", 12))
+                painter.drawText(self.rect(), QtCore.Qt.AlignCenter, 
+                    "No STL mesh to preview\n\n"
+                    "⚠️ OpenGL not available\n"
+                    "Install PyOpenGL for 3D preview:\n"
+                    "pip install PyOpenGL PyOpenGL_accelerate\n\n"
+                    "Current mode: Text-based fallback\n"
+                    "Mouse controls still work for info display")
                 return
                 
-            # Show mesh information
+            # Enhanced mesh information display
             painter.setPen(QtGui.QColor(100, 200, 255))
-            info_text = f"STL Preview\n(OpenGL not available - showing info only)\n\nFaces: {len(self.mesh.faces) if hasattr(self.mesh, 'faces') else 'N/A'}\nVertices: {len(self.mesh.vertices) if hasattr(self.mesh, 'vertices') else 'N/A'}\n\nRotation: {self.rotation_x:.1f}°, {self.rotation_y:.1f}°\nZoom: {self.zoom:.2f}"
-            painter.drawText(self.rect(), QtCore.Qt.AlignCenter, info_text)
+            painter.setFont(QtGui.QFont("Arial", 11))
+            
+            # Calculate mesh statistics
+            faces_count = len(self.mesh.faces) if hasattr(self.mesh, 'faces') else 0
+            vertices_count = len(self.mesh.vertices) if hasattr(self.mesh, 'vertices') else 0
+            
+            # Calculate bounding box
+            bounds_info = ""
+            if hasattr(self.mesh, 'vertices') and len(self.mesh.vertices) > 0:
+                verts = self.mesh.vertices
+                min_bounds = verts.min(axis=0)
+                max_bounds = verts.max(axis=0)
+                dimensions = max_bounds - min_bounds
+                bounds_info = f"Dimensions: {dimensions[0]:.2f} × {dimensions[1]:.2f} × {dimensions[2]:.2f} mm"
+            
+            info_text = (
+                "🔧 STL Preview (Fallback Mode)\n"
+                "⚠️ OpenGL not available - showing mesh info\n\n"
+                f"📊 Mesh Statistics:\n"
+                f"   Faces: {faces_count:,}\n"
+                f"   Vertices: {vertices_count:,}\n"
+                f"   {bounds_info}\n\n"
+                f"🎮 Virtual Rotation:\n"
+                f"   X: {self.rotation_x:.1f}°\n"
+                f"   Y: {self.rotation_y:.1f}°\n"
+                f"   Zoom: {self.zoom:.2f}x\n\n"
+                "🖱️ Controls (simulation):\n"
+                "   Left drag - rotate view\n"
+                "   Mouse wheel - zoom\n\n"
+                "💡 For real 3D preview, install:\n"
+                "   pip install PyOpenGL PyOpenGL_accelerate"
+            )
+            
+            painter.drawText(self.rect().adjusted(10, 10, -10, -10), QtCore.Qt.AlignLeft | QtCore.Qt.TextWordWrap, info_text)
         
     def mousePressEvent(self, event):
         if event.button() == QtCore.Qt.LeftButton:
@@ -1432,11 +1671,30 @@ class STLPreviewWindow(QtWidgets.QDialog):
     
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle('STL Preview')
+        
+        # Set window title based on OpenGL availability
+        if OPENGL_AVAILABLE:
+            self.setWindowTitle('STL Preview - 3D View')
+        else:
+            self.setWindowTitle('STL Preview - Info View (OpenGL not available)')
+            
         self.setModal(False)
         self.resize(600, 500)
         
         layout = QtWidgets.QVBoxLayout(self)
+        
+        # OpenGL status warning
+        if not OPENGL_AVAILABLE:
+            opengl_warning = QtWidgets.QLabel(
+                "⚠️ OpenGL not available. Install PyOpenGL for 3D preview:\n"
+                "pip install PyOpenGL PyOpenGL_accelerate"
+            )
+            opengl_warning.setStyleSheet(
+                "background-color: #444; color: #ffcc00; padding: 8px; "
+                "border-radius: 4px; font-weight: bold; margin-bottom: 5px;"
+            )
+            opengl_warning.setWordWrap(True)
+            layout.addWidget(opengl_warning)
         
         # Info bar
         info_layout = QtWidgets.QHBoxLayout()
@@ -1458,8 +1716,14 @@ class STLPreviewWindow(QtWidgets.QDialog):
             
         layout.addWidget(self.preview_widget)
         
-        # Status
-        self.status_label = QtWidgets.QLabel("Ready")
+        # Enhanced status with controls info
+        if OPENGL_AVAILABLE:
+            controls_text = "Controls: Left mouse drag to rotate, Mouse wheel to zoom"
+        else:
+            controls_text = "Fallback mode: Mouse controls simulate rotation for info display"
+            
+        self.status_label = QtWidgets.QLabel(controls_text)
+        self.status_label.setStyleSheet("color: #888; font-size: 10px; padding: 4px;")
         layout.addWidget(self.status_label)
         
     def set_contours(self, contours, pixels_per_mm=None):

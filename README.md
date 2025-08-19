@@ -55,6 +55,18 @@ pip install -r requirements.txt
 python app.py
 ```
 
+### Optional: 3D Preview (OpenGL)
+
+For interactive 3D STL preview, install PyOpenGL:
+
+```bash
+pip install PyOpenGL PyOpenGL_accelerate
+```
+
+**Without OpenGL:** The application works fully, but STL preview shows mesh information instead of 3D rendering.
+
+**With OpenGL:** Full 3D preview with mouse rotation and zoom controls.
+
 ## Usage Workflow
 
 ### 1. Load & Rectify Image
@@ -167,9 +179,17 @@ pip install opencv-python
 pip install trimesh
 ```
 
-**STL Preview black screen**
-- PyOpenGL not available (graceful fallback included)
-- Use text-based preview mode
+**STL Preview shows text instead of 3D**
+- This is normal fallback mode when OpenGL is not available
+- Install PyOpenGL for full 3D preview:
+```bash
+pip install PyOpenGL PyOpenGL_accelerate
+```
+- Text mode still shows complete mesh information and export works fully
+
+**Application won't start**
+- Ensure Python 3.8+ and PySide6 are installed
+- Check all dependencies: `pip install -r requirements.txt`
 
 ## Contributing
 
