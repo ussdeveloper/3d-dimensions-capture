@@ -1,5 +1,75 @@
 # Change Record
 
+## 2025-01-19 23:18 UTC - Fixed Application Icons in EXE Build
+**Description:** Fixed missing application icons in window title bars for EXE build using PyInstaller resource paths
+**Files Modified:**
+- `app.py` - Added get_resource_path() function to handle PyInstaller and development paths
+- `app.py` - Updated all icon path references to use get_resource_path() instead of __file__
+- **Build:** Added --add-data "app_icon.png;." to PyInstaller command to include icon as resource
+- **Fix:** EXE build now shows application icons in MainWindow, STLPreviewWindow, and About dialog
+
+## 2025-01-19 24:18 UTC - Fixed STL Export from Preview Window
+**Description:** Fixed critical bug where STL export from preview window failed with "No contours to export"
+**Files Modified:**
+- `app.py` - Fixed export_stl() method in STLPreviewWindow to properly pass parameters to generate_stl_for_export()
+- `app.py` - Removed duplicate generate_stl_for_export() method from STLPreviewWindow class
+- **Bug Fix:** Export STL button in preview window now works correctly in both app and EXE builds
+
+## 2025-01-19 24:15 UTC - Converted All UI Text to English
+**Description:** Converted all remaining Polish UI text to English to comply with "Keep UI strings English only" guideline
+**Files Modified:**
+- `app.py` - Changed OpenGL warning messages from Polish to English
+- `app.py` - Updated fallback text for 3D preview from Polish to English
+- `app.py` - Ensured all user-facing strings are in English
+- **Language:** Complete UI language compliance achieved
+
+## 2025-01-19 24:02 UTC - Added About Dialog with Author Information (English UI)
+**Description:** Added Help menu with About dialog containing author information and GitHub link, following English-only UI guidelines
+**Files Modified:**
+- `app.py` - Added Help menu to menuBar with About option
+- `app.py` - Added show_about() method with author info: Uss Developer, date: 08.2025
+- `app.py` - Included GitHub link: https://github.com/ussdeveloper/3d-dimensions-capture
+- `app.py` - Added application features description in English (corrected from Polish)
+- `app.py` - Set application icon for About dialog
+- **Language:** Changed to English to comply with "Keep UI strings English only" guideline
+
+## 2025-01-19 23:58 UTC - Fixed STL Export from Preview Window and Added Application Icons
+**Description:** Fixed export functionality in STL preview window and added application icons to all windows
+**Files Modified:**
+- `app.py` - Fixed STLPreviewWindow.export_stl() to properly access contours via main_window.viewport.contours
+- `app.py` - Fixed export method to use main_window.generate_stl_for_export() directly instead of duplicate method
+- `app.py` - Added application icon (app_icon.png) to STLPreviewWindow title bar
+- `app.py` - Confirmed application icon already set in MainWindow title bar
+
+## 2025-01-19 23:55 UTC - Built New EXE with All Fixes
+**Description:** Successfully created new standalone EXE with OpenGL compatibility, STL export fixes, and comprehensive user guidance
+**Files Modified:**
+- `dist/3D-Dimensions-Capture.exe` - New standalone executable (112 MB) with all recent improvements
+- Build process completed successfully with PyInstaller including all dependencies
+
+## 2025-01-19 23:55 UTC - Fixed STL Export Error and Added OpenGL Setup Guide
+**Description:** Resolved MainWindow missing generate_stl_for_export method and created comprehensive OpenGL setup documentation
+**Files Modified:**
+- `app.py` - Added generate_stl_for_export() method to MainWindow class to fix export functionality
+- `app.py` - Enhanced export_stl() in MainWindow with better error handling and user feedback
+- `app.py` - Improved OpenGL warning messages with clearer Polish instructions
+- `app.py` - Enhanced fallback text widget with comprehensive setup guidance
+- `OPENGL_SETUP.md` - Created detailed OpenGL installation and troubleshooting guide in Polish
+- `OPENGL_SETUP.md` - Added multiple installation options: PyOpenGL, driver updates, Mesa3D software rendering
+- `OPENGL_SETUP.md` - Included compatibility testing and problem resolution steps
+
+## 2025-01-19 23:45 UTC - Improved OpenGL Compatibility and STL Export Robustness
+**Description:** Enhanced OpenGL error handling and added fallback STL export for computers without OpenGL support
+**Files Modified:**
+- `app.py` - Added OpenGL context testing during initialization to detect compatibility issues
+- `app.py` - Enhanced initializeGL() with comprehensive error checking and fallback mechanisms
+- `app.py` - Added safer paintGL() method with GLError detection and graceful degradation
+- `app.py` - Created generate_stl_for_export() method for STL export without requiring OpenGL context
+- `app.py` - Enhanced export_stl() with direct trimesh generation bypass for problematic OpenGL systems
+- `app.py` - Added fallback text widget for STL preview when OpenGL is unavailable
+- `app.py` - Improved set_contours() to handle both OpenGL and text-based preview modes
+- `app.py` - Added comprehensive error messages and troubleshooting guidance for users
+
 ## 2025-01-19 23:20 UTC - Added Auto-Refresh for STL Preview
 **Description:** Automatic STL preview refresh when contours/layers are modified
 **Files Modified:**

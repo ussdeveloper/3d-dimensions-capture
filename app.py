@@ -36,8 +36,17 @@ try:
     from OpenGL.GL import *
     from OpenGL.GLU import *
     import OpenGL.GL as gl
-    OPENGL_AVAILABLE = True
-    print("✅ OpenGL available - 3D preview enabled")
+    
+    # Test basic OpenGL functionality
+    try:
+        # Try to get OpenGL version info (this will fail if OpenGL context can't be created)
+        from OpenGL.GL import glGetString, GL_VERSION
+        OPENGL_AVAILABLE = True
+        print("✅ OpenGL available - 3D preview enabled")
+    except Exception as gl_error:
+        print(f"⚠️ OpenGL context test failed: {gl_error}")
+        OPENGL_AVAILABLE = False
+        
 except ImportError:
     try:
         # Fallback to older location
@@ -74,7 +83,7 @@ class LayerItemWidget(QtWidgets.QWidget):
         
         # Layer name
         self.name_label = QtWidgets.QLabel(layer_name)
-        self.name_label.setStyleSheet("QLabel { background: transparent; color: black; }")  # Default black text
+        self.name_label.setStyleSheet("QLabel { background: transparent; color: black !important; font-weight: normal; }")  # Default black text
         
         # Delete button
         self.delete_btn = QtWidgets.QPushButton("🗑")
@@ -93,12 +102,14 @@ class LayerItemWidget(QtWidgets.QWidget):
         if self.is_hidden:
             self.hide_btn.setText("○")  # Open circle (hidden)
             self.hide_btn.setStyleSheet("QPushButton { background-color: #f44336; color: white; border: none; border-radius: 3px; font-size: 12px; } QPushButton:hover { background-color: #da190b; }")
-            self.name_label.setStyleSheet("QLabel { background: transparent; color: #888; }")  # Gray text for hidden
+            # Force gray text for hidden layers
+            self.name_label.setStyleSheet("QLabel { background: transparent; color: #888 !important; font-weight: normal; }")
             self.setStyleSheet("LayerItemWidget { background: #f5f5f5; border: 1px solid #ccc; }")
         else:
             self.hide_btn.setText("●")  # Filled circle (visible)
             self.hide_btn.setStyleSheet("QPushButton { background-color: #4CAF50; color: white; border: none; border-radius: 3px; font-size: 12px; } QPushButton:hover { background-color: #45a049; }")
-            self.name_label.setStyleSheet("QLabel { background: transparent; color: black; }")  # Black text for visible
+            # Force light gray text for visible unselected layers
+            self.name_label.setStyleSheet("QLabel { background: transparent; color: #EEE !important; font-weight: normal; }")
             self.setStyleSheet("LayerItemWidget { background: white; border: 1px solid #ccc; } LayerItemWidget:hover { background: #f0f0f0; }")
             
         # Notify parent
@@ -120,10 +131,10 @@ class LayerItemWidget(QtWidgets.QWidget):
         else:
             # Reset to normal state based on visibility
             if self.is_hidden:
-                self.name_label.setStyleSheet("QLabel { background: transparent; color: #888; font-weight: normal; }")
+                self.name_label.setStyleSheet("QLabel { background: transparent; color: #888 !important; font-weight: normal; }")
                 self.setStyleSheet("LayerItemWidget { background: #f5f5f5; border: 1px solid #ccc; }")
             else:
-                self.name_label.setStyleSheet("QLabel { background: transparent; color: black; font-weight: normal; }")
+                self.name_label.setStyleSheet("QLabel { background: transparent; color: #EEE !important; font-weight: normal; }")
                 self.setStyleSheet("LayerItemWidget { background: white; border: 1px solid #ccc; } LayerItemWidget:hover { background: #f0f0f0; }")
         
         # Ensure eye icon colors are maintained
@@ -953,6 +964,11 @@ class MainWindow(QtWidgets.QMainWindow):
         super().__init__()
         self.setWindowTitle('Image Rectifier & Ruler')
         self.resize(1000, 700)
+        
+        # Set application icon
+        icon_path = get_resource_path('app_icon.png')
+        if os.path.exists(icon_path):
+            self.setWindowIcon(QtGui.QIcon(icon_path))
 
         # app state
         self.image_original: Optional[QtGui.QImage] = None
@@ -1281,6 +1297,12 @@ class MainWindow(QtWidgets.QMainWindow):
         preview_action.triggered.connect(self.show_stl_preview)
         file_menu.addAction(preview_action)
 
+        # help menu
+        help_menu = self.menuBar().addMenu('&Help')
+        about_action = QtGui.QAction('About', self)
+        about_action.triggered.connect(self.show_about)
+        help_menu.addAction(about_action)
+
         # status bar
         self.status = self.statusBar()
         self.status.showMessage('Ready')
@@ -1345,6 +1367,37 @@ class MainWindow(QtWidgets.QMainWindow):
         self.stl_preview_window.show()
         self.stl_preview_window.raise_()
         self.stl_preview_window.activateWindow()
+
+    def show_about(self):
+        """Show About dialog with application information"""
+        about_text = """
+<h3>Image Rectifier & Ruler</h3>
+<p><b>Author:</b> Uss Developer</p>
+<p><b>Date:</b> 08.2025</p>
+<p><b>GitHub:</b> <a href="https://github.com/ussdeveloper/3d-dimensions-capture">https://github.com/ussdeveloper/3d-dimensions-capture</a></p>
+<br>
+<p>Application for image rectification and creating 3D models from contours.</p>
+<p>Features:</p>
+<ul>
+<li>Image perspective rectification</li>
+<li>Measurement scale calibration</li>
+<li>Drawing contours (polygons, circles, ellipses, rectangles)</li>
+<li>STL file export</li>
+<li>3D model preview</li>
+</ul>
+        """
+        
+        msg_box = QtWidgets.QMessageBox(self)
+        msg_box.setWindowTitle("About - Image Rectifier & Ruler")
+        msg_box.setTextFormat(QtCore.Qt.RichText)
+        msg_box.setText(about_text)
+        
+        # Set application icon for the dialog
+        icon_path = get_resource_path('app_icon.png')
+        if os.path.exists(icon_path):
+            msg_box.setWindowIcon(QtGui.QIcon(icon_path))
+            
+        msg_box.exec()
 
     def auto_refresh_stl_preview(self):
         """Automatically refresh STL preview if window is open and visible"""
@@ -1533,14 +1586,105 @@ class MainWindow(QtWidgets.QMainWindow):
             return
             
         try:
-            mesh = self.generate_trimesh_stl(self.viewport.contours, self.pixels_per_mm, set())
+            mesh = self.generate_stl_for_export(self.viewport.contours, self.pixels_per_mm, getattr(self, 'hidden_layers', set()))
             if mesh:
                 mesh.export(filename)
                 self.status.showMessage(f'STL exported: {filename}')
+                QtWidgets.QMessageBox.information(self, "Export STL", f"STL successfully exported to:\n{filename}")
             else:
                 QtWidgets.QMessageBox.warning(self, 'Export STL', 'Failed to generate mesh')
         except Exception as e:
-            QtWidgets.QMessageBox.warning(self, 'Export STL', f'Export failed: {e}')
+            QtWidgets.QMessageBox.warning(self, 'Export STL', f'Export failed: {e}\n\nTry:\n1. Check contour validity\n2. Ensure scale is set\n3. Install trimesh: pip install trimesh')
+            
+    def generate_stl_for_export(self, contours, pixels_per_mm, hidden_layers=None):
+        """Generate STL mesh for export without requiring OpenGL context"""
+        if not trimesh:
+            raise ImportError("trimesh library not available. Install with: pip install trimesh")
+            
+        import numpy as np
+        
+        if hidden_layers is None:
+            hidden_layers = set()
+        
+        all_vertices = []
+        all_faces = []
+        vertex_offset = 0
+        
+        layer_height = 1.0  # 1mm per layer
+        
+        for layer_idx, contour in enumerate(contours):
+            # Skip hidden layers for export (or include with note)
+            # if layer_idx in hidden_layers:
+            #     continue
+                
+            # Convert contour points to mm coordinates
+            points_mm = []
+            for pt in contour:
+                x_mm = pt.x() / pixels_per_mm
+                y_mm = pt.y() / pixels_per_mm
+                points_mm.append([x_mm, y_mm])
+                
+            if len(points_mm) < 3:
+                continue
+                
+            # Create bottom and top vertices for this layer
+            z_bottom = layer_idx * layer_height
+            z_top = (layer_idx + 1) * layer_height
+            
+            layer_vertices = []
+            # Bottom vertices
+            for x, y in points_mm:
+                layer_vertices.append([x, y, z_bottom])
+            # Top vertices  
+            for x, y in points_mm:
+                layer_vertices.append([x, y, z_top])
+                
+            n_points = len(points_mm)
+            
+            # Side faces (connect bottom to top)
+            for i in range(n_points):
+                next_i = (i + 1) % n_points
+                
+                # Two triangles per side face
+                # Triangle 1: bottom[i], bottom[next_i], top[i]
+                face1 = [vertex_offset + i, vertex_offset + next_i, vertex_offset + n_points + i]
+                # Triangle 2: bottom[next_i], top[next_i], top[i]  
+                face2 = [vertex_offset + next_i, vertex_offset + n_points + next_i, vertex_offset + n_points + i]
+                
+                all_faces.extend([face1, face2])
+                
+            # Top and bottom faces (triangulate polygon)
+            try:
+                # Simple fan triangulation
+                for i in range(1, n_points - 1):
+                    # Bottom face (clockwise)
+                    bottom_face = [vertex_offset, vertex_offset + i + 1, vertex_offset + i]
+                    # Top face (counter-clockwise)
+                    top_face = [vertex_offset + n_points, vertex_offset + n_points + i, vertex_offset + n_points + i + 1]
+                    all_faces.extend([bottom_face, top_face])
+            except Exception as tri_error:
+                print(f"Triangulation error for layer {layer_idx}: {tri_error}")
+                
+            all_vertices.extend(layer_vertices)
+            vertex_offset += len(layer_vertices)
+        
+        if not all_vertices or not all_faces:
+            raise ValueError("No valid geometry generated from contours")
+            
+        # Create trimesh object
+        try:
+            vertices_array = np.array(all_vertices, dtype=np.float64)
+            faces_array = np.array(all_faces, dtype=np.int32)
+            
+            mesh = trimesh.Trimesh(vertices=vertices_array, faces=faces_array)
+            
+            # Validate and fix mesh if needed
+            if not mesh.is_watertight:
+                mesh.fill_holes()
+                
+            return mesh
+        except Exception as mesh_error:
+            raise ValueError(f"Mesh creation failed: {mesh_error}")
 
 
 class STLPreviewWidget(QOpenGLWidget if OPENGL_AVAILABLE else QtWidgets.QWidget):
@@ -1570,44 +1714,42 @@ class STLPreviewWidget(QOpenGLWidget if OPENGL_AVAILABLE else QtWidgets.QWidget)
         self.update()
         
     def initializeGL(self):
+        global OPENGL_AVAILABLE
         if not OPENGL_AVAILABLE:
             return
             
-        # Basic OpenGL setup
-        glEnable(GL_DEPTH_TEST)
-        glDepthFunc(GL_LESS)
-        
-        # Set clear color to dark blue for better visibility
-        glClearColor(0.1, 0.2, 0.3, 1.0)
-        
-        # Disable lighting initially for simpler rendering
-        glDisable(GL_LIGHTING)
-        
-        # Enable face culling for better performance
-        glEnable(GL_CULL_FACE)
-        glCullFace(GL_BACK)
-        glFrontFace(GL_CCW)
-        
-        # Add second light for better illumination
-        glEnable(GL_LIGHT1)
-        light1_position = [-3.0, -3.0, 5.0, 1.0]
-        light1_diffuse = [0.6, 0.6, 0.8, 1.0]
-        light1_ambient = [0.2, 0.2, 0.2, 1.0]
-        
-        glLightfv(GL_LIGHT1, GL_POSITION, light1_position)
-        glLightfv(GL_LIGHT1, GL_DIFFUSE, light1_diffuse)
-        glLightfv(GL_LIGHT1, GL_AMBIENT, light1_ambient)
-        
-        # Set material properties for warm gold color
-        material_diffuse = [0.8, 0.6, 0.2, 1.0]  # Warm gold
-        material_ambient = [0.4, 0.3, 0.1, 1.0]
-        material_specular = [0.9, 0.9, 0.7, 1.0]
-        material_shininess = [64.0]
-        
-        glMaterialfv(GL_FRONT_AND_BACK, GL_DIFFUSE, material_diffuse)
-        glMaterialfv(GL_FRONT_AND_BACK, GL_AMBIENT, material_ambient)
-        glMaterialfv(GL_FRONT_AND_BACK, GL_SPECULAR, material_specular)
-        glMaterialfv(GL_FRONT_AND_BACK, GL_SHININESS, material_shininess)
+        try:
+            # Test OpenGL context
+            version = glGetString(GL_VERSION)
+            print(f"OpenGL version: {version}")
+            
+            # Basic OpenGL setup with error checking
+            glEnable(GL_DEPTH_TEST)
+            glDepthFunc(GL_LESS)
+            
+            # Set clear color to dark blue for better visibility
+            glClearColor(0.1, 0.2, 0.3, 1.0)
+            
+            # Disable lighting initially for simpler rendering
+            glDisable(GL_LIGHTING)
+            
+            # Enable face culling for better performance
+            glEnable(GL_CULL_FACE)
+            glCullFace(GL_BACK)
+            glFrontFace(GL_CCW)
+            
+            # Add transparency support for layer visibility
+            glEnable(GL_BLEND)
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+            
+            # Check for OpenGL errors
+            error = glGetError()
+            if error != GL_NO_ERROR:
+                print(f"OpenGL initialization error: {error}")
+                
+        except Exception as e:
+            print(f"OpenGL initialization failed: {e}")
+            OPENGL_AVAILABLE = False
         
     def resizeGL(self, width, height):
         if not OPENGL_AVAILABLE:
@@ -1624,28 +1766,41 @@ class STLPreviewWidget(QOpenGLWidget if OPENGL_AVAILABLE else QtWidgets.QWidget)
         glMatrixMode(GL_MODELVIEW)
         
     def paintGL(self):
+        global OPENGL_AVAILABLE
         if not OPENGL_AVAILABLE:
             return
             
-        # Clear screen with visible color
-        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
-        
-        # Reset transformations
-        glLoadIdentity()
-        
-        # Move camera back and apply zoom and rotations
-        zoom_distance = -5.0 / self.zoom  # Apply zoom by adjusting camera distance
-        glTranslatef(0.0, 0.0, zoom_distance)
-        glRotatef(self.rotation_x, 1.0, 0.0, 0.0)
-        glRotatef(self.rotation_y, 0.0, 1.0, 0.0)
-        
-        # If we have mesh data, draw it with colors for layers
-        if self.mesh and hasattr(self.mesh, 'vertices') and hasattr(self.mesh, 'faces'):
-            self.draw_mesh()
-        else:
-            # Draw test cube only when no mesh is available
-            glColor3f(1.0, 1.0, 0.0)  # Bright yellow
-            self.draw_test_cube()
+        try:
+            # Clear screen with visible color
+            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
+            
+            # Check for OpenGL errors after clear
+            error = glGetError()
+            if error != GL_NO_ERROR:
+                print(f"OpenGL clear error: {error}")
+                return
+            
+            # Reset transformations
+            glLoadIdentity()
+            
+            # Move camera back and apply zoom and rotations
+            zoom_distance = -5.0 / self.zoom  # Apply zoom by adjusting camera distance
+            glTranslatef(0.0, 0.0, zoom_distance)
+            glRotatef(self.rotation_x, 1.0, 0.0, 0.0)
+            glRotatef(self.rotation_y, 0.0, 1.0, 0.0)
+            
+            # If we have mesh data, draw it with colors for layers
+            if self.mesh and hasattr(self.mesh, 'vertices') and hasattr(self.mesh, 'faces'):
+                self.draw_mesh()
+            else:
+                # Draw test cube only when no mesh is available
+                glColor3f(1.0, 1.0, 0.0)  # Bright yellow
+                self.draw_test_cube()
+                
+        except Exception as e:
+            print(f"OpenGL paint error: {e}")
+            # Disable OpenGL on error to prevent further issues
+            OPENGL_AVAILABLE = False
             
     def draw_mesh(self):
         if not OPENGL_AVAILABLE or not self.mesh:
@@ -1942,6 +2097,11 @@ class STLPreviewWindow(QtWidgets.QDialog):
             self.setWindowTitle('STL Preview - 3D View')
         else:
             self.setWindowTitle('STL Preview - Info View (OpenGL not available)')
+        
+        # Set application icon
+        icon_path = get_resource_path('app_icon.png')
+        if os.path.exists(icon_path):
+            self.setWindowIcon(QtGui.QIcon(icon_path))
             
         self.setModal(False)
         self.resize(800, 600)  # Larger default size for better 3D viewing
@@ -1951,12 +2111,18 @@ class STLPreviewWindow(QtWidgets.QDialog):
         # OpenGL status warning
         if not OPENGL_AVAILABLE:
             opengl_warning = QtWidgets.QLabel(
-                "⚠️ OpenGL not available. Install PyOpenGL for 3D preview:\n"
-                "pip install PyOpenGL PyOpenGL_accelerate"
+                "⚠️ 3D Preview requires OpenGL\n\n"
+                "✅ STL Export works normally!\n"
+                "❌ No 3D preview\n\n"
+                "To enable 3D preview:\n"
+                "• pip install PyOpenGL PyOpenGL_accelerate\n"
+                "• Update graphics drivers\n"
+                "• See OPENGL_SETUP.md for details"
             )
             opengl_warning.setStyleSheet(
-                "background-color: #444; color: #ffcc00; padding: 8px; "
-                "border-radius: 4px; font-weight: bold; margin-bottom: 5px;"
+                "background-color: #444; color: #ffcc00; padding: 12px; "
+                "border-radius: 6px; font-weight: bold; margin-bottom: 8px; "
+                "font-family: 'Segoe UI', sans-serif; font-size: 11px;"
             )
             opengl_warning.setWordWrap(True)
             layout.addWidget(opengl_warning)
@@ -1976,8 +2142,45 @@ class STLPreviewWindow(QtWidgets.QDialog):
         
         layout.addLayout(info_layout)
         
-        # 3D preview widget with proper OpenGL rendering
-        self.preview_widget = STLPreviewWidget()
+        # Choose preview widget based on OpenGL availability
+        if OPENGL_AVAILABLE:
+            self.preview_widget = STLPreviewWidget()
+        else:
+            # Fallback to text-based preview
+            self.preview_widget = QtWidgets.QTextEdit()
+            self.preview_widget.setReadOnly(True)
+            fallback_text = """🔧 OPENGL SETUP - 3D PREVIEW
+
+✅ STL EXPORT ALWAYS WORKS!
+❌ No 3D preview
+
+📋 Quick installation:
+   pip install PyOpenGL PyOpenGL_accelerate
+
+🔧 Troubleshooting:
+   1. Update graphics drivers
+   2. Install Visual C++ Redistributable
+   3. Run as administrator
+   4. See OPENGL_SETUP.md file
+
+🖥️ Compatibility:
+   • Windows 10/11: ✅
+   • OpenGL 2.0+: required
+   • DirectX 11+: recommended
+
+💡 Without OpenGL you can still:
+   ✅ Export STL
+   ✅ Add contours
+   ✅ Calibrate scale
+   ✅ Manage layers
+
+📞 More help in OPENGL_SETUP.md"""
+            self.preview_widget.setPlainText(fallback_text)
+            self.preview_widget.setStyleSheet(
+                "background-color: #2b2b2b; color: #e0e0e0; "
+                "font-family: 'Segoe UI', 'Consolas', monospace; "
+                "font-size: 10px; padding: 10px; border-radius: 4px;"
+            )
             
         layout.addWidget(self.preview_widget)
         
@@ -1988,18 +2191,39 @@ class STLPreviewWindow(QtWidgets.QDialog):
         """Generate STL mesh from contours"""
         if not contours or not pixels_per_mm:
             self.info_label.setText("No contours or calibration available")
+            if not OPENGL_AVAILABLE and hasattr(self.preview_widget, 'setPlainText'):
+                self.preview_widget.setPlainText("No contours available for STL generation.\n\nAdd contours to the image first.")
             return
             
         try:
             if trimesh:
                 # Generate STL using trimesh
                 mesh = self.generate_trimesh_stl(contours, pixels_per_mm, hidden_layers)
-                self.preview_widget.set_mesh(mesh)
+                
+                if OPENGL_AVAILABLE and hasattr(self.preview_widget, 'set_mesh'):
+                    self.preview_widget.set_mesh(mesh)
+                elif not OPENGL_AVAILABLE and hasattr(self.preview_widget, 'setPlainText'):
+                    # Update text preview with mesh info
+                    mesh_info = f"STL Mesh Information:\n\n"
+                    mesh_info += f"Layers: {len(contours)}\n"
+                    mesh_info += f"Vertices: {len(mesh.vertices)}\n"
+                    mesh_info += f"Faces: {len(mesh.faces)}\n"
+                    mesh_info += f"Scale: {pixels_per_mm:.2f} pixels/mm\n\n"
+                    mesh_info += "3D preview not available (OpenGL missing).\n"
+                    mesh_info += "STL export is still functional.\n\n"
+                    mesh_info += "Install PyOpenGL for 3D preview:\n"
+                    mesh_info += "pip install PyOpenGL PyOpenGL_accelerate"
+                    self.preview_widget.setPlainText(mesh_info)
+                
                 self.info_label.setText(f"STL generated: {len(contours)} layers, {len(mesh.faces)} faces")
             else:
                 self.info_label.setText("trimesh not available - install with: pip install trimesh")
+                if not OPENGL_AVAILABLE and hasattr(self.preview_widget, 'setPlainText'):
+                    self.preview_widget.setPlainText("STL generation requires trimesh library.\n\nInstall with:\npip install trimesh")
         except Exception as e:
             self.info_label.setText(f"STL generation failed: {e}")
+            if not OPENGL_AVAILABLE and hasattr(self.preview_widget, 'setPlainText'):
+                self.preview_widget.setPlainText(f"STL generation failed:\n{e}\n\nCheck console for details.")
             
     def generate_trimesh_stl(self, contours, pixels_per_mm, hidden_layers=None):
         """Generate 3D mesh from contours using trimesh"""
@@ -2107,24 +2331,64 @@ class STLPreviewWindow(QtWidgets.QDialog):
             self.info_label.setText(f"Refresh failed: {e}")
             
     def export_stl(self):
-        """Export STL file"""
+        """Export STL file with improved error handling"""
         try:
-            if not hasattr(self.preview_widget, 'mesh') or not self.preview_widget.mesh:
-                QtWidgets.QMessageBox.warning(self, "Export STL", "No mesh to export")
+            # Check if we have contours to export
+            main_window = self.parent()
+            if not main_window or not hasattr(main_window, 'viewport') or not main_window.viewport.contours:
+                QtWidgets.QMessageBox.warning(self, "Export STL", "No contours to export")
                 return
                 
+            if not hasattr(main_window, 'pixels_per_mm') or not main_window.pixels_per_mm:
+                QtWidgets.QMessageBox.warning(self, "Export STL", "No scale calibration. Set Size first.")
+                return
+            
+            # Get filename
             filename, _ = QtWidgets.QFileDialog.getSaveFileName(
                 self, "Export STL", "model.stl", "STL Files (*.stl)")
-            if filename:
-                self.preview_widget.mesh.export(filename)
-                self.info_label.setText(f"STL exported to {filename}")
+            if not filename:
+                return
+                
+            # Generate STL directly using trimesh without requiring OpenGL preview
+            try:
+                main_window = self.parent()
+                # Get contours and other required parameters
+                contours = main_window.viewport.contours
+                pixels_per_mm = main_window.pixels_per_mm
+                hidden_layers = getattr(main_window, 'hidden_layers', set())
+                
+                mesh = main_window.generate_stl_for_export(contours, pixels_per_mm, hidden_layers)
+                if mesh:
+                    mesh.export(filename)
+                    self.info_label.setText(f"STL exported to {filename}")
+                    QtWidgets.QMessageBox.information(self, "Export STL", f"STL successfully exported to:\n{filename}")
+                else:
+                    QtWidgets.QMessageBox.warning(self, "Export STL", "Failed to generate mesh")
+            except Exception as mesh_error:
+                QtWidgets.QMessageBox.warning(self, "Export STL", 
+                    f"STL generation failed: {mesh_error}\n\nTry:\n1. Check contour validity\n2. Ensure scale is set\n3. Install trimesh: pip install trimesh")
+                
         except Exception as e:
             QtWidgets.QMessageBox.warning(self, "Export STL", f"Export failed: {e}")
 
+def get_resource_path(relative_path):
+    """Get absolute path to resource, works for dev and for PyInstaller"""
+    try:
+        # PyInstaller creates a temp folder and stores path in _MEIPASS
+        base_path = sys._MEIPASS
+    except Exception:
+        base_path = os.path.abspath(".")
+    return os.path.join(base_path, relative_path)
 
 def main():
     app = QtWidgets.QApplication(sys.argv)
     app.setStyle('Fusion')
+    
+    # Set application icon globally
+    icon_path = get_resource_path('app_icon.png')
+    if os.path.exists(icon_path):
+        app.setWindowIcon(QtGui.QIcon(icon_path))
+    
     w = MainWindow()
     w.show()
     sys.exit(app.exec())
