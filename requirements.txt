@@ -1,0 +1,16 @@
+# Core UI Framework
+PySide6>=6.5.0
+
+# Image Processing & Computer Vision  
+opencv-python>=4.8.0
+numpy>=1.24.0
+
+# Geometry & Validation
+Shapely>=2.0.0
+
+# 3D Mesh Generation & Export
+trimesh>=3.20.0
+
+# 3D Graphics (Optional - graceful fallback if unavailable)
+PyOpenGL>=3.1.0
+PyOpenGL_accelerate>=3.1.0

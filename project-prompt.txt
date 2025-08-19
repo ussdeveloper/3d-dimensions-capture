@@ -1,0 +1,416 @@
+COPILOT_INSTRUCTIONS.txt
+Project Title
+
+Image Rectifier & Ruler (Blender-style UI, Python)
+
+Vision (What the app does)
+
+Turn ordinary photos of drawings, parts, or plans into dimensionally accurate images and layered 3D models (STL):
+
+Load an image
+
+Select a quad → Rectify with 10% margin
+
+Set Size by placing a two-point reference line (with a loupe) to calibrate scale (in mm)
+
+Draw closed contours (“Add Contour”) on the rectified, scaled image
+
+Create STL: each closed contour becomes a 1.0 mm high layer stacked above the previous one (Z grows by +1 mm per contour)
+
+Export watertight STL in millimeters
+
+All UI labels, messages, and code comments must be in English.
+The overall aesthetic should be simple, clean, Blender-like (dark theme, compact toolbar, status bar, hotkeys).
+
+Scope (MVP)
+
+Load common raster images (PNG, JPG/JPEG, WEBP, BMP)
+
+Central viewport with zoom/pan
+
+Quad selection with 4 draggable points and connecting lines
+
+Rectify (perspective correction) + 10% offset around the selected quad
+
+Set Size: place a two-point measurement line; a loupe appears in the bottom-right corner while dragging either endpoint; user enters the real-world length in mm
+
+Add Contour: draw closed polygons, point-by-point; contours allowed only after Rectify + Set Size
+
+Export STL (binary by default; ASCII optional):
+
+Each closed contour = 1.0 mm thick extrusion
+
+Z stacking: layer i occupies Z∈[i−1, i] mm
+
+Millimeter units (scale enforced)
+
+Basic validations and error messages
+
+Non-Goals (MVP)
+
+No freehand drawing, no curve fitting
+
+No non-linear warps beyond homography
+
+No multi-image merging
+
+No complex material/color pipelines (see “Optional Enhancements”)
+
+Platform & Stack
+
+Language: Python 3.10+
+
+UI Toolkit (pick one): PySide6 or PyQt6 (prefer PySide6)
+
+Geometry/Image:
+
+OpenCV (cv2) for image loading/rectification (homography)
+
+NumPy for math
+
+Shapely for robust 2D polygon checks (self-intersection, area, union if needed)
+
+trimesh (preferred) or numpy-stl for STL generation
+
+Packaging: pipx/pip, optional PyInstaller for one-file binary
+
+Blender-like UI Guidelines
+
+Dark theme, minimalist toolbars, readable typography
+
+Top Menu (File, Edit, View, Tools, Export, Help)
+
+Left Toolbar: mode buttons (Select Quad, Rectify, Set Size, Add Contour) with icons/text
+
+Right Sidebar: context settings (snapping, units read-only, layer list)
+
+Bottom Status Bar: zoom level, mouse coordinates, active tool hints, error toasts
+
+Hotkeys (examples):
+
+1 Select Quad, 2 Rectify, 3 Set Size, 4 Add Contour
+
+Z toggle zoom mode, mouse wheel = zoom, middle drag = pan
+
+Enter close current contour, Esc cancel current action
+
+Ctrl+S save project, Ctrl+E export STL
+
+Detailed Functional Requirements
+1) Load Image
+
+Formats: PNG, JPG/JPEG, WEBP, BMP
+
+Fit-to-view on load; preserve original pixel data at full resolution
+
+Viewport supports zoom (centered on cursor) and pan
+
+2) Quad Selection (pre-rectify)
+
+Show four draggable corner handles connected by lines (quadrilateral)
+
+Handles snap threshold: 6–10 px (configurable)
+
+Semi-transparent highlight of selection area
+
+Bottom bar displays active handle coordinates (px)
+
+3) Rectify (with 10% offset)
+
+Button: Rectify
+
+Compute homography from quad to axis-aligned rectangle
+
+Add 10% margin (expand the rectified crop by 10% in both axes, clamped to image bounds)
+
+Replace viewport image with rectified result (keep original in session for re-rectify warning)
+
+Warning: re-rectifying clears all contours (confirm modal)
+
+4) Set Size (scale calibration in mm)
+
+Button: Set Size
+
+Show a two-point measurement line with draggable endpoints
+
+Loupe (bottom-right) appears while dragging endpoints for pixel-level precision
+
+User inputs the real length in millimeters (mandatory)
+
+Store pixels_per_mm (one scalar; assume isotropic scaling post-rectify)
+
+Units in UI: mm only for STL export (measurement panel can display converted units, but STL requires mm)
+
+5) Add Contour (closed polygons only)
+
+Enabled only after Rectify + Set Size
+
+Clicks add vertices; lines preview between last vertex and cursor
+
+Close by clicking the first vertex or pressing Enter
+
+Validation:
+
+≥ 3 vertices
+
+closed polygon
+
+no self-intersections (Shapely)
+
+area > tiny tolerance (e.g., ≥ 0.05 mm²)
+
+After closure: contour listed in Layer Stack (right sidebar)
+
+Edit mode: move vertex, insert vertex (edge click), delete vertex (keep ≥3), reorder layers Up/Down
+
+Stacking rule: list order = Z order (topmost item = highest Z)
+
+6) Create STL (binary by default)
+
+Button: Create STL (enabled only if: rectified ✓, scale in mm ✓, ≥1 closed valid contour)
+
+For each contour i in stack order (1-based):
+
+Convert vertices (px) → (mm) using pixels_per_mm
+
+Triangulate 2D polygon (ear clipping or trimesh triangulation)
+
+Extrude by exactly 1.0 mm along +Z at base Z = i−1
+
+Generate side faces; ensure outward normals
+
+Boolean union (optional in MVP): If shapes overlap in XY across layers, attempt a union to ensure watertight manifold. If union fails or is slow, export stacked prisms; keep them non-intersecting by design (same XY still yields manifold if faces are coincident—prefer a tiny z-epsilon or perform per-layer union only).
+
+Save as binary STL (default) or ASCII STL (checkbox)
+
+Success toast: “STL exported successfully.”
+
+Note: Standard STL does not support color. If user asks for colorized output, offer PLY/3MF/OBJ as optional export (see Enhancements).
+
+Data & State
+
+image_original: source image
+
+image_rectified: current working image (post-rectify)
+
+quad: 4 corner points (px)
+
+scale_mm: { pixels_per_mm: float, source_length_mm: float, valid: bool }
+
+contours: list of { id, name, vertices_px: [(x,y)], closed: True, validity: {...}, layer_index }
+
+loupe: { active: bool, zoom: int=4 }
+
+snap: { enabled: bool, threshold_px: int }
+
+Validations & Messages (English)
+
+Before Set Size: “Rectify the image first.”
+
+Before Add Contour: “Set Size to calibrate scale before adding contours.”
+
+STL without mm: “Scale must be set in millimeters to export STL.”
+
+Open contour: “All contours must be closed.”
+
+Self-intersection: “Contour has self-intersections. Fix the vertices.”
+
+Tiny contour: “Contour is too small for a 1 mm extrusion.”
+
+Optional Enhancements (reasonable scope)
+
+Colored Preview per Layer (viewport only): random distinct fills per contour; export remains STL (no colors).
+
+Alternate Export Formats: PLY/OBJ/3MF with per-layer colors.
+
+Hole Contours: mark a contour as a hole in the same layer to subtract from that layer (Shapely difference → triangulate → extrude 1 mm).
+
+Grid & Snapping Options: grid overlay, snap to grid/vertices/edges.
+
+Project Save/Load: JSON file with image path, quad, scale, contours, and app version.
+
+Algorithmic Notes
+
+Rectify: OpenCV getPerspectiveTransform + warpPerspective; compute output size from quad; expand by 10% padding (clamp to valid)
+
+Scale: pixels_per_mm = pixel_distance / real_length_mm
+
+Area/Perimeter: compute live using polygon math; area via shoelace (for readouts), Shapely for robust checks
+
+Triangulation: trimesh.path.polygons.triangulate or ear-clipping implementation
+
+Extrusion to STL: build top/bottom faces from triangulation; add sides by connecting consecutive vertices; ensure normals outward (right-hand rule)
+
+Performance Targets
+
+Viewport: smooth interaction up to images ~6–12 MP
+
+Up to ~500 total vertices across contours without lag
+
+STL generation < 3 s for ~10 contours on a typical laptop
+
+UX Copy (English)
+
+Buttons: Load Image, Rectify, Set Size, Add Contour, Create STL, Export Settings
+
+Tooltips: concise, action-oriented (see Validations & Messages)
+
+Milestones & Tasks (Copilot, implement sequentially)
+M1 — Project Skeleton & UI
+
+Create app.py (entry point), requirements.txt, minimal README.md
+
+PySide6 window with dark theme; menus, left toolbar, right sidebar, status bar
+
+Viewport widget with image canvas, zoom/pan
+
+M2 — Load & View
+
+Implement image loading (dialog), fit-to-view, zoom centered on cursor, pan with middle mouse
+
+M3 — Quad & Rectify (+10% offset)
+
+Quad overlay with 4 draggable handles, line connections, highlight
+
+Rectify button: homography + padded crop (10%); replace viewport image
+
+Re-rectify modal warning clears contours
+
+M4 — Set Size & Loupe
+
+Two-point measurement tool; bottom-right loupe while dragging
+
+Input dialog for real length in mm; compute/store pixels_per_mm
+
+M5 — Add Contour (Closed Only)
+
+Point-by-point drawing; close on first-point click or Enter; Esc cancels
+
+Live readouts (perimeter/area in mm)
+
+Validation: self-intersections, minimal area, closed
+
+Layer Stack: reorder Up/Down; rename; delete
+
+M6 — Create STL
+
+Convert all contours px→mm; triangulate; extrude 1.0 mm per layer; stack along Z
+
+Export binary STL (default) with option for ASCII
+
+Success/failure toasts; basic error handling
+
+M7 — Polish & Docs
+
+Snapping toggle, status bar hints, tooltips
+
+Optional colored preview per layer (viewport only)
+
+Update README (usage, shortcuts, screenshots), create RECORD_CHANGE.md
+
+Acceptance Criteria (MVP)
+
+Can load an image, select quad, rectify with 10% padding
+
+Can set scale in mm using two-point line and loupe
+
+Add Contour is disabled until Rectify + Set Size are done
+
+Can draw and close polygons; invalid shapes are blocked
+
+Create STL produces a manifold STL in mm, each contour adds +1 mm to Z stack
+
+Re-rectify warns and clears contours
+
+README documents features and usage; RECORD_CHANGE logs iterations
+
+Copilot Workflow (very important)
+
+Coding style: clean, readable, modular; all comments in English; keep UI strings concise and consistent
+
+Every meaningful change must:
+
+Update RECORD_CHANGE.md (append at top):
+
+Date/time (UTC), short description (what, why), impacted files
+
+Example entry:
+2025-08-18 15:20Z — Added Set Size tool with loupe; stored pixels_per_mm; blocked Add Contour before scale. Files: app.py
+
+Update README.md sections:
+
+Changelog (short): 1–3 bullets
+
+Usage: if the change affects the user flow
+
+Known Issues: if a limitation was discovered
+
+Commit messages: imperative, ≤72 chars, start with scope (e.g., ui:, geom:, stl:)
+Examples:
+
+ui: add loupe to Set Size; show mm length input
+
+stl: extrude contours 1mm stacked; binary export
+
+Do not introduce non-English UI. All labels/tooltips/error messages must be English.
+
+File Layout (initial)
+
+app.py — main application (PySide6 UI, logic, drawing)
+
+requirements.txt — PySide6, numpy, opencv-python, shapely, trimesh
+
+README.md — purpose, install, usage, shortcuts, screenshots (to be added)
+
+RECORD_CHANGE.md — chronological iteration log (prepend new entries)
+
+If needed later: assets/ for icons/screenshots. Keep code centralized in app.py initially.
+
+README Seed (Copilot must expand as features land)
+
+Title: Image Rectifier & Ruler (Python, Blender-style UI)
+Purpose: Load an image → rectify with 10% margin → set scale in mm → draw closed contours → export 1 mm-stacked STL.
+Install:
+
+python -m venv .venv
+. .venv/bin/activate  # Windows: .venv\\Scripts\\activate
+pip install -r requirements.txt
+python app.py
+
+
+Shortcuts: 1 Quad, 2 Rectify, 3 Set Size, 4 Add Contour, Ctrl+E Export STL
+Limitations: STL has no colors; re-rectify clears contours.
+
+Known Constraints / Notes
+
+STL color: Not supported by the STL standard. Provide colored preview only; for colored exports consider PLY/OBJ/3MF as optional formats.
+
+Numerics: keep tolerances tight; ensure outward normals; avoid zero-area triangles.
+
+Performance: prefer lazy recomputation (only when shapes change); avoid full redraws on idle.
+
+Future Roadmap (nice-to-have)
+
+Hole contours (per-layer subtraction)
+
+Multi-format export (PLY/OBJ/3MF) with per-layer colors
+
+Multi-segment rulers and scale refinement (least-squares scale)
+
+Project autosave; crash recovery
+
+Simple SVG export of 2D contours
+
+QA Test Plan (smoke)
+
+Load → Rectify (10%) → Set Size (100 mm) → draw 3 contours → Export STL
+
+Open STL in external viewer: overall Z equals number of contours (e.g., 3 mm)
+
+Measure a known width (should be ≈100 mm)
+
+Re-Rectify prompts and clears contours
+
+Self-intersecting polygon is rejected with message
+
+End of COPILOT_INSTRUCTIONS

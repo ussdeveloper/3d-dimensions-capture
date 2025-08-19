@@ -1,0 +1,1590 @@
+"""Simple PySide6 app: image viewport with quad editing, measurement and rectify.
+
+Run: python app.py
+Requires: PySide6. Optional: numpy, opencv-python for Rectify.
+"""
+
+import sys
+import os
+import json
+import math
+from typing import Optional, List, Tuple
+from PySide6 import QtCore, QtGui, QtWidgets
+
+try:
+    import cv2
+    import numpy as np
+except Exception:
+    cv2 = None
+    np = None
+
+try:
+    from shapely.geometry import Polygon
+    from shapely.validation import explain_validity
+except Exception:
+    Polygon = None
+    explain_validity = None
+
+try:
+    import trimesh
+except ImportError:
+    trimesh = None
+
+try:
+    from PySide6.QtOpenGL import QOpenGLWidget
+    from OpenGL.GL import *
+    from OpenGL.GLU import *
+    import OpenGL.GL as gl
+    OPENGL_AVAILABLE = True
+except ImportError:
+    QOpenGLWidget = None
+    OPENGL_AVAILABLE = False
+
+
+class LayerItemWidget(QtWidgets.QWidget):
+    """Custom widget for each layer with hide/delete buttons"""
+    
+    def __init__(self, layer_name, layer_index, parent=None):
+        super().__init__(parent)
+        self.layer_index = layer_index
+        self.is_hidden = False
+        
+        layout = QtWidgets.QHBoxLayout(self)
+        layout.setContentsMargins(4, 2, 4, 2)
+        layout.setSpacing(4)
+        
+        # Finger icon for hide/show with two-color design
+        self.hide_btn = QtWidgets.QPushButton("�")
+        self.hide_btn.setFixedSize(24, 20)
+        self.hide_btn.setToolTip("Hide/Show layer")
+        self.hide_btn.setStyleSheet("QPushButton { background-color: #4CAF50; color: white; border: none; border-radius: 3px; font-size: 12px; } QPushButton:hover { background-color: #45a049; }")
+        self.hide_btn.clicked.connect(self.toggle_visibility)
+        
+        # Layer name
+        self.name_label = QtWidgets.QLabel(layer_name)
+        self.name_label.setStyleSheet("QLabel { background: transparent; }")
+        
+        # Delete button
+        self.delete_btn = QtWidgets.QPushButton("🗑")
+        self.delete_btn.setFixedSize(20, 20)
+        self.delete_btn.setToolTip("Delete layer")
+        self.delete_btn.clicked.connect(self.delete_layer)
+        
+        layout.addWidget(self.hide_btn)
+        layout.addWidget(self.name_label, 1)  # Stretch
+        layout.addWidget(self.delete_btn)
+        
+        self.setStyleSheet("LayerItemWidget { background: white; border: 1px solid #ccc; } LayerItemWidget:hover { background: #f0f0f0; }")
+        
+    def toggle_visibility(self):
+        self.is_hidden = not self.is_hidden
+        if self.is_hidden:
+            self.hide_btn.setText("�")  # Pointing down (hidden)
+            self.hide_btn.setStyleSheet("QPushButton { background-color: #f44336; color: white; border: none; border-radius: 3px; font-size: 12px; } QPushButton:hover { background-color: #da190b; }")
+            self.setStyleSheet("LayerItemWidget { background: #f5f5f5; border: 1px solid #ccc; color: #888; }")
+        else:
+            self.hide_btn.setText("�")  # Pointing up (visible)
+            self.hide_btn.setStyleSheet("QPushButton { background-color: #4CAF50; color: white; border: none; border-radius: 3px; font-size: 12px; } QPushButton:hover { background-color: #45a049; }")
+            self.setStyleSheet("LayerItemWidget { background: white; border: 1px solid #ccc; } LayerItemWidget:hover { background: #f0f0f0; }")
+            
+        # Notify parent
+        main_window = self.window()
+        if hasattr(main_window, 'layer_visibility_changed'):
+            main_window.layer_visibility_changed(self.layer_index, self.is_hidden)
+            
+    def delete_layer(self):
+        # Notify parent
+        main_window = self.window()
+        if hasattr(main_window, 'delete_layer_by_index'):
+            main_window.delete_layer_by_index(self.layer_index)
+            
+    def set_selected(self, selected):
+        if selected:
+            # Strong blue highlighting for selected layer
+            self.setStyleSheet("LayerItemWidget { background: #e3f2fd; border: 2px solid #2196f3; font-weight: bold; }")
+            self.name_label.setStyleSheet("QLabel { background: transparent; color: #1976d2; font-weight: bold; }")
+        else:
+            # Reset to normal state
+            self.name_label.setStyleSheet("QLabel { background: transparent; color: black; font-weight: normal; }")
+            if self.is_hidden:
+                self.setStyleSheet("LayerItemWidget { background: #f5f5f5; border: 1px solid #ccc; color: #888; }")
+            else:
+                self.setStyleSheet("LayerItemWidget { background: white; border: 1px solid #ccc; } LayerItemWidget:hover { background: #f0f0f0; }")
+        
+        # Ensure finger icon colors are maintained
+        if self.is_hidden:
+            self.hide_btn.setStyleSheet("QPushButton { background-color: #f44336; color: white; border: none; border-radius: 3px; font-size: 12px; } QPushButton:hover { background-color: #da190b; }")
+        else:
+            self.hide_btn.setStyleSheet("QPushButton { background-color: #4CAF50; color: white; border: none; border-radius: 3px; font-size: 12px; } QPushButton:hover { background-color: #45a049; }")
+
+
+class LayersPanel(QtWidgets.QWidget):
+    """Custom layers panel with individual layer controls"""
+    
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.layer_widgets = []
+        self.selected_layer = -1
+        
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(4, 4, 4, 4)
+        layout.setSpacing(2)
+        
+        # Scroll area for layers (removed duplicate title)
+        self.scroll_area = QtWidgets.QScrollArea()
+        self.scroll_area.setWidgetResizable(True)
+        self.scroll_area.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        
+        # Container for layer widgets
+        self.layers_container = QtWidgets.QWidget()
+        self.layers_layout = QtWidgets.QVBoxLayout(self.layers_container)
+        self.layers_layout.setContentsMargins(0, 0, 0, 0)
+        self.layers_layout.setSpacing(1)
+        self.layers_layout.addStretch()  # Push items to top
+        
+        self.scroll_area.setWidget(self.layers_container)
+        layout.addWidget(self.scroll_area)
+        
+    def add_layer(self, layer_name):
+        layer_index = len(self.layer_widgets)
+        layer_widget = LayerItemWidget(layer_name, layer_index, self)
+        
+        # Insert before stretch
+        self.layers_layout.insertWidget(self.layers_layout.count() - 1, layer_widget)
+        
+        # Make clickable for selection
+        layer_widget.mousePressEvent = lambda event, idx=layer_index: self.select_layer(idx)
+        
+        self.layer_widgets.append(layer_widget)
+        self.select_layer(layer_index)  # Auto-select new layer
+        
+        return layer_widget
+        
+    def select_layer(self, layer_index):
+        # Deselect previous
+        if 0 <= self.selected_layer < len(self.layer_widgets):
+            self.layer_widgets[self.selected_layer].set_selected(False)
+            
+        # Select new
+        self.selected_layer = layer_index
+        if 0 <= layer_index < len(self.layer_widgets):
+            self.layer_widgets[layer_index].set_selected(True)
+            
+        # Notify viewport for blue highlighting
+        main_window = self.window()
+        if hasattr(main_window, 'viewport'):
+            main_window.viewport.update()
+            
+    def get_selected_layer(self):
+        return self.selected_layer
+        
+    def remove_layer(self, layer_index):
+        if 0 <= layer_index < len(self.layer_widgets):
+            widget = self.layer_widgets[layer_index]
+            self.layers_layout.removeWidget(widget)
+            widget.deleteLater()
+            self.layer_widgets.pop(layer_index)
+            
+            # Update indices of remaining widgets
+            for i, w in enumerate(self.layer_widgets):
+                w.layer_index = i
+                
+            # Update selection
+            if self.selected_layer >= layer_index:
+                self.selected_layer -= 1
+            if self.selected_layer >= len(self.layer_widgets):
+                self.selected_layer = len(self.layer_widgets) - 1
+                
+    def is_layer_hidden(self, layer_index):
+        if 0 <= layer_index < len(self.layer_widgets):
+            return self.layer_widgets[layer_index].is_hidden
+        return False
+
+
+class ViewportWidget(QtWidgets.QWidget):
+    measurement_finished = QtCore.Signal(float)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setMinimumSize(480, 320)
+        self._pixmap = None
+        self._zoom = 1.0
+        self._offset = QtCore.QPoint(0, 0)
+        self._drag_pos = None
+
+        # quad
+        self.quad = None
+        self.dragging_handle = None
+        self.handle_radius = 6
+
+        # measuring
+        self._measuring = False
+        self._measure_start = None
+        self._measure_end = None
+        self._last_mouse_pos = None
+
+        # contours
+        self.contours = []
+        self.current_contour = []
+
+        self.active_tool = None
+        self.contour_mode = 'polygon'  # 'polygon', 'circle', 'ellipse', 'rectangle'
+        self.shape_start_point = None  # For geometric shapes
+        self.shape_current_point = None
+        self._user_zoomed = False
+        self.setMouseTracking(True)
+        self._cursor_pos = None
+
+    def load_image(self, qimg: QtGui.QImage):
+        self._pixmap = QtGui.QPixmap.fromImage(qimg)
+        self._zoom = 1.0
+        self._offset = QtCore.QPoint(0, 0)
+        self._user_zoomed = False
+        self.fit_to_view()
+        self.update()
+
+    def paintEvent(self, event):
+        p = QtGui.QPainter(self)
+        p.fillRect(self.rect(), QtGui.QColor(24, 24, 24))
+        if not self._pixmap:
+            return
+
+        w = int(self._pixmap.width() * self._zoom)
+        h = int(self._pixmap.height() * self._zoom)
+        p.drawPixmap(QtCore.QRect(self._offset, QtCore.QSize(w, h)), self._pixmap)
+
+        # quad
+        if self.quad and len(self.quad) == 4:
+            pen = QtGui.QPen(QtGui.QColor(0, 200, 255), 2)
+            p.setPen(pen)
+            pts = [self.image_to_widget(q) for q in self.quad]
+            poly = QtGui.QPolygonF([QtCore.QPointF(pt.x(), pt.y()) for pt in pts])
+            p.drawPolygon(poly)
+            p.setBrush(QtGui.QColor(0, 200, 255))
+            for pt in pts:
+                p.drawEllipse(QtCore.QPointF(pt.x(), pt.y()), self.handle_radius, self.handle_radius)
+
+        # contours with layer highlighting
+        if self.contours:
+            pen = QtGui.QPen(QtGui.QColor(220, 80, 80), 2)
+            brush = QtGui.QBrush(QtGui.QColor(220, 80, 80, 60))
+            p.setPen(pen)
+            p.setBrush(brush)
+            for i, c in enumerate(self.contours):
+                # Check if this layer is hidden
+                try:
+                    mw = self.window()
+                    is_hidden = mw.layers_panel.is_layer_hidden(i) if hasattr(mw, 'layers_panel') else False
+                except Exception:
+                    is_hidden = False
+                
+                # Skip hidden layers
+                if is_hidden:
+                    continue
+                
+                # Check if this layer is selected in the layers panel
+                try:
+                    mw = self.window()
+                    selected_row = mw.layers_panel.get_selected_layer() if hasattr(mw, 'layers_panel') else -1
+                    is_selected = (i == selected_row)
+                except Exception:
+                    is_selected = False
+                
+                if is_selected:
+                    # Blue highlighting for selected layer
+                    pen = QtGui.QPen(QtGui.QColor(80, 160, 255), 3)
+                    brush = QtGui.QBrush(QtGui.QColor(80, 160, 255, 80))
+                else:
+                    # Normal red coloring
+                    pen = QtGui.QPen(QtGui.QColor(220, 80, 80), 2)
+                    brush = QtGui.QBrush(QtGui.QColor(220, 80, 80, 60))
+                
+                p.setPen(pen)
+                p.setBrush(brush)
+                pts = [self.image_to_widget(q) for q in c]
+                poly = QtGui.QPolygonF([QtCore.QPointF(pt.x(), pt.y()) for pt in pts])
+                p.drawPolygon(poly)
+
+        # in-progress contour
+        if self.current_contour:
+            pen = QtGui.QPen(QtGui.QColor(80, 160, 200), 2, QtCore.Qt.DashLine)
+            p.setPen(pen)
+            pts = [self.image_to_widget(q) for q in self.current_contour]
+            if self._last_mouse_pos is not None:
+                pts.append(QtCore.QPointF(self._last_mouse_pos.x(), self._last_mouse_pos.y()))
+            poly = QtGui.QPolygonF(pts)
+            p.drawPolyline(poly)
+
+        # geometric shape preview
+        if (self.active_tool == 'add_contour' and 
+            self.contour_mode in ['circle', 'ellipse', 'rectangle'] and 
+            self.shape_start_point is not None and 
+            self.shape_current_point is not None):
+            
+            pen = QtGui.QPen(QtGui.QColor(80, 160, 200), 2, QtCore.Qt.DashLine)
+            p.setPen(pen)
+            p.setBrush(QtGui.QBrush(QtGui.QColor(80, 160, 200, 30)))
+            
+            if self.contour_mode == 'circle':
+                preview_points = self.generate_circle_contour(self.shape_start_point, self.shape_current_point)
+            elif self.contour_mode == 'ellipse':
+                preview_points = self.generate_ellipse_contour(self.shape_start_point, self.shape_current_point)
+            elif self.contour_mode == 'rectangle':
+                preview_points = self.generate_rectangle_contour(self.shape_start_point, self.shape_current_point)
+            
+            if preview_points:
+                pts = [self.image_to_widget(q) for q in preview_points]
+                poly = QtGui.QPolygonF([QtCore.QPointF(pt.x(), pt.y()) for pt in pts])
+                p.drawPolygon(poly)
+
+        # measuring
+        if self._measuring and self._measure_start and self._measure_end:
+            sp = self.image_to_widget(self._measure_start)
+            ep = self.image_to_widget(self._measure_end)
+            pen = QtGui.QPen(QtGui.QColor(255, 200, 0), 2)
+            p.setPen(pen)
+            p.drawLine(QtCore.QPointF(sp.x(), sp.y()), QtCore.QPointF(ep.x(), ep.y()))
+            p.setBrush(QtGui.QColor(255, 200, 0))
+            p.drawEllipse(QtCore.QPointF(sp.x(), sp.y()), 5, 5)
+            p.drawEllipse(QtCore.QPointF(ep.x(), ep.y()), 5, 5)
+
+        # loupe: show during handle drag, contour drawing, or measurement
+        show_loupe = (self.dragging_handle is not None) or (self.active_tool == 'add_contour' and (self.current_contour or self.shape_start_point is not None)) or self._measuring
+        if self._last_mouse_pos and self._pixmap and show_loupe:
+            try:
+                src_radius = 32
+                mag = 4
+                img_pt = self.widget_to_image(self._last_mouse_pos)
+                cx, cy = int(img_pt.x()), int(img_pt.y())
+                pix = self._pixmap
+                src_rect = QtCore.QRect(cx - src_radius, cy - src_radius, src_radius * 2, src_radius * 2)
+                src_rect = src_rect.intersected(pix.rect())
+                if not src_rect.isEmpty():
+                    sub = pix.copy(src_rect)
+                    tw, th = src_rect.width() * mag, src_rect.height() * mag
+                    margin = 12
+                    
+                    # Smart positioning: avoid cursor overlap
+                    cursor_x = self._last_mouse_pos.x() if hasattr(self._last_mouse_pos, 'x') else self._last_mouse_pos.x()
+                    cursor_y = self._last_mouse_pos.y() if hasattr(self._last_mouse_pos, 'y') else self._last_mouse_pos.y()
+                    
+                    # Default to bottom-right
+                    x = self.width() - tw - margin
+                    y = self.height() - th - margin
+                    
+                    # Check if cursor overlaps with loupe region
+                    loupe_rect = QtCore.QRectF(x - 4, y - 4, tw + 8, th + 8)
+                    if loupe_rect.contains(cursor_x, cursor_y):
+                        # Move to opposite corner (top-left)
+                        x = margin
+                        y = margin
+
+                    outer = QtCore.QRectF(x - 4, y - 4, tw + 8, th + 8)
+                    p.setRenderHint(QtGui.QPainter.Antialiasing, True)
+                    p.setBrush(QtGui.QColor(10, 10, 10, 200))
+                    p.setPen(QtGui.QPen(QtGui.QColor(200, 200, 200), 1))
+                    p.drawEllipse(outer)
+
+                    clip_path = QtGui.QPainterPath()
+                    clip_path.addEllipse(QtCore.QRectF(x, y, tw, th))
+                    p.setClipPath(clip_path)
+                    p.drawPixmap(QtCore.QRect(x, y, tw, th), sub.scaled(tw, th, QtCore.Qt.KeepAspectRatio))
+                    p.setClipping(False)
+
+                    frame_pen = QtGui.QPen(QtGui.QColor(220, 220, 220), 2)
+                    p.setPen(frame_pen)
+                    p.setBrush(QtCore.Qt.NoBrush)
+                    p.drawEllipse(QtCore.QRectF(x, y, tw, th))
+
+                    cxw = x + tw / 2
+                    cyw = y + th / 2
+                    ch_pen = QtGui.QPen(QtGui.QColor(255, 80, 80), 1)
+                    p.setPen(ch_pen)
+                    hl = max(6, tw * 0.08)
+                    p.drawLine(QtCore.QPointF(cxw - hl, cyw), QtCore.QPointF(cxw + hl, cyw))
+                    p.drawLine(QtCore.QPointF(cxw, cyw - hl), QtCore.QPointF(cxw, cyw + hl))
+                    p.setBrush(QtGui.QColor(255, 80, 80))
+                    p.drawEllipse(QtCore.QPointF(cxw, cyw), 2.5, 2.5)
+            except Exception:
+                pass
+
+        # cursor reticle
+        try:
+            self.paint_cursor_reticle(p)
+        except Exception:
+            pass
+
+    def wheelEvent(self, event):
+        if not self._pixmap:
+            return
+        delta = event.angleDelta().y() / 120.0
+        factor = 1.0 + 0.15 * delta
+        old = self._zoom
+        self._zoom = max(0.01, min(100.0, self._zoom * factor))
+        self._user_zoomed = True
+        pos = event.position()
+        img_before = self.widget_to_image(pos)
+        self._offset = QtCore.QPoint(self._offset.x() - int((self._zoom - old) * img_before.x()),
+                                     self._offset.y() - int((self._zoom - old) * img_before.y()))
+        self.update()
+
+    def resizeEvent(self, event):
+        if not self._user_zoomed:
+            self.fit_to_view()
+        super().resizeEvent(event)
+
+    def mousePressEvent(self, event):
+        try:
+            self._last_mouse_pos = event.position()
+        except Exception:
+            self._last_mouse_pos = event.pos()
+        try:
+            self._cursor_pos = event.position()
+        except Exception:
+            self._cursor_pos = QtCore.QPointF(event.pos().x(), event.pos().y())
+
+        if event.button() == QtCore.Qt.MiddleButton:
+            self._drag_pos = event.pos()
+            self.setCursor(QtCore.Qt.ClosedHandCursor)
+            return
+
+        if event.button() == QtCore.Qt.LeftButton:
+            if self.active_tool == 'quad' and self.quad:
+                for i, q in enumerate(self.quad):
+                    wpt = self.image_to_widget(q)
+                    if QtCore.QLineF(event.pos(), wpt).length() <= self.handle_radius + 4:
+                        self.dragging_handle = i
+                        return
+
+            if self.active_tool == 'set_size':
+                img_pt = self.widget_to_image(event.pos())
+                self._measuring = True
+                self._measure_start = QtCore.QPointF(img_pt.x(), img_pt.y())
+                self._measure_end = QtCore.QPointF(img_pt.x(), img_pt.y())
+                self.update()
+                return
+
+            if self.active_tool == 'add_contour':
+                img_pt = self.widget_to_image(event.pos())
+                
+                if self.contour_mode == 'polygon':
+                    # Original polygon drawing logic
+                    if event.modifiers() & QtCore.Qt.ControlModifier:
+                        if self.current_contour:
+                            self.current_contour.pop()
+                            self.update()
+                        return
+
+                    new_pt = QtCore.QPointF(img_pt.x(), img_pt.y())
+                    if self.current_contour:
+                        start = self.current_contour[0]
+                        sx, sy = self.image_to_widget(start).x(), self.image_to_widget(start).y()
+                        dist_px = QtCore.QLineF(event.pos(), QtCore.QPointF(sx, sy)).length()
+                        if dist_px <= 12:
+                            poly_px = [(p.x(), p.y()) for p in self.current_contour]
+                            valid = True
+                            reason = ''
+                            if Polygon is not None:
+                                shp = Polygon(poly_px)
+                                if not shp.is_valid:
+                                    valid = False
+                                    reason = explain_validity(shp) if explain_validity else 'Invalid polygon'
+                                elif shp.area <= 0.0:
+                                    valid = False
+                                    reason = 'Zero area'
+                            else:
+                                if len(poly_px) < 3:
+                                    valid = False
+                                    reason = 'Need at least 3 vertices'
+                                else:
+                                    a = 0.0
+                                    for i in range(len(poly_px)):
+                                        x1, y1 = poly_px[i]
+                                        x2, y2 = poly_px[(i + 1) % len(poly_px)]
+                                        a += x1 * y2 - x2 * y1
+                                    area = abs(a) * 0.5
+                                    if area <= 1e-6:
+                                        valid = False
+                                        reason = 'Area too small'
+
+                            if not valid:
+                                QtWidgets.QMessageBox.warning(self, 'Contour', f'Invalid contour: {reason}')
+                                return
+
+                            self.contours.append(self.current_contour.copy())
+                            self.current_contour = []
+                            self._last_mouse_pos = None
+                            try:
+                                mw = self.window()
+                                if hasattr(mw, 'add_layer'):
+                                    mw.add_layer(self.contours[-1])
+                            except Exception:
+                                pass
+                            self.update()
+                            return
+
+                    self.current_contour.append(new_pt)
+                    self.update()
+                    return
+                    
+                elif self.contour_mode in ['circle', 'ellipse', 'rectangle']:
+                    # Geometric shapes: first click sets start point
+                    if self.shape_start_point is None:
+                        self.shape_start_point = QtCore.QPointF(img_pt.x(), img_pt.y())
+                        self.shape_current_point = self.shape_start_point
+                        self.update()
+                        return
+
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        try:
+            self._last_mouse_pos = event.position()
+        except Exception:
+            self._last_mouse_pos = event.pos()
+        try:
+            self._cursor_pos = event.position()
+        except Exception:
+            self._cursor_pos = QtCore.QPointF(event.pos().x(), event.pos().y())
+
+        if self._drag_pos is not None and (event.buttons() & QtCore.Qt.MiddleButton):
+            delta = event.pos() - self._drag_pos
+            self._offset += delta
+            self._drag_pos = event.pos()
+            self.update()
+            return
+
+        if self.dragging_handle is not None and (event.buttons() & QtCore.Qt.LeftButton):
+            img_pt = self.widget_to_image(event.pos())
+            self.quad[self.dragging_handle] = QtCore.QPointF(img_pt.x(), img_pt.y())
+            self.update()
+            return
+
+        if self._measuring:
+            img_pt = self.widget_to_image(event.pos())
+            self._measure_end = QtCore.QPointF(img_pt.x(), img_pt.y())
+            self.update()
+            return
+
+        if self.active_tool == 'add_contour':
+            if self.contour_mode == 'polygon' and self.current_contour:
+                self.update()
+                return
+            elif self.contour_mode in ['circle', 'ellipse', 'rectangle'] and self.shape_start_point is not None:
+                # Update preview for geometric shapes
+                img_pt = self.widget_to_image(event.pos())
+                self.shape_current_point = QtCore.QPointF(img_pt.x(), img_pt.y())
+                self.update()
+                return
+
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        try:
+            self._last_mouse_pos = event.position()
+        except Exception:
+            self._last_mouse_pos = event.pos()
+        try:
+            self._cursor_pos = event.position()
+        except Exception:
+            self._cursor_pos = QtCore.QPointF(event.pos().x(), event.pos().y())
+
+        if event.button() == QtCore.Qt.MiddleButton:
+            self._drag_pos = None
+            self.setCursor(QtCore.Qt.ArrowCursor)
+            return
+
+        if self.dragging_handle is not None and event.button() == QtCore.Qt.LeftButton:
+            self.dragging_handle = None
+            self.update()  # Force repaint to hide loupe
+            return
+
+        if self._measuring and event.button() == QtCore.Qt.LeftButton:
+            self._measuring = False
+            if self._measure_start and self._measure_end:
+                dx = self._measure_end.x() - self._measure_start.x()
+                dy = self._measure_end.y() - self._measure_start.y()
+                dist = math.hypot(dx, dy)
+                try:
+                    self.measurement_finished.emit(float(dist))
+                except Exception:
+                    pass
+            self._measure_start = None
+            self._measure_end = None
+            self.update()
+            return
+
+        # Handle geometric shape completion
+        if (self.active_tool == 'add_contour' and 
+            self.contour_mode in ['circle', 'ellipse', 'rectangle'] and 
+            self.shape_start_point is not None and 
+            self.shape_current_point is not None and
+            event.button() == QtCore.Qt.LeftButton):
+            
+            # Generate the appropriate shape
+            if self.contour_mode == 'circle':
+                shape_points = self.generate_circle_contour(self.shape_start_point, self.shape_current_point)
+            elif self.contour_mode == 'ellipse':
+                shape_points = self.generate_ellipse_contour(self.shape_start_point, self.shape_current_point)
+            elif self.contour_mode == 'rectangle':
+                shape_points = self.generate_rectangle_contour(self.shape_start_point, self.shape_current_point)
+            
+            # Validate the shape
+            if len(shape_points) >= 3:
+                self.contours.append(shape_points)
+                try:
+                    mw = self.window()
+                    if hasattr(mw, 'add_layer'):
+                        mw.add_layer(self.contours[-1])
+                except Exception:
+                    pass
+            
+            # Reset shape state
+            self.shape_start_point = None
+            self.shape_current_point = None
+            self.update()
+            return
+
+        super().mouseReleaseEvent(event)
+
+    def paint_cursor_reticle(self, p: QtGui.QPainter):
+        if not self._cursor_pos:
+            return
+        try:
+            pos = QtCore.QPointF(self._cursor_pos.x(), self._cursor_pos.y())
+            pen = QtGui.QPen(QtGui.QColor(255, 200, 80), 1)
+            pen.setCosmetic(True)
+            p.setPen(pen)
+            hl = 8
+            p.drawLine(QtCore.QPointF(pos.x() - hl, pos.y()), QtCore.QPointF(pos.x() + hl, pos.y()))
+            p.drawLine(QtCore.QPointF(pos.x(), pos.y() - hl), QtCore.QPointF(pos.x(), pos.y() + hl))
+        except Exception:
+            pass
+
+    def fit_to_view(self):
+        if not self._pixmap:
+            return
+        widget_size = self.size()
+        img_w = self._pixmap.width()
+        img_h = self._pixmap.height()
+        if img_w == 0 or img_h == 0:
+            return
+        scale_x = widget_size.width() / img_w
+        scale_y = widget_size.height() / img_h
+        self._zoom = min(scale_x, scale_y) * 0.95
+        w = int(img_w * self._zoom)
+        h = int(img_h * self._zoom)
+        self._offset = QtCore.QPoint((widget_size.width() - w) // 2, (widget_size.height() - h) // 2)
+        self.update()
+
+    def widget_to_image(self, pt: QtCore.QPointF) -> QtCore.QPointF:
+        if not self._pixmap:
+            return QtCore.QPointF(0.0, 0.0)
+        px = (pt.x() - self._offset.x()) / self._zoom
+        py = (pt.y() - self._offset.y()) / self._zoom
+        return QtCore.QPointF(px, py)
+
+    def image_to_widget(self, ipt: QtCore.QPointF) -> QtCore.QPointF:
+        return QtCore.QPointF(ipt.x() * self._zoom + self._offset.x(), ipt.y() * self._zoom + self._offset.y())
+
+    def set_contour_mode(self, mode: str):
+        """Set the contour drawing mode: 'polygon', 'circle', 'ellipse', 'rectangle'"""
+        self.contour_mode = mode
+        # Clear any in-progress shape
+        self.current_contour = []
+        self.shape_start_point = None
+        self.shape_current_point = None
+        self.update()
+
+    def generate_circle_contour(self, center: QtCore.QPointF, radius_point: QtCore.QPointF) -> List[QtCore.QPointF]:
+        """Generate a circle contour from center and radius point"""
+        radius = math.sqrt((radius_point.x() - center.x())**2 + (radius_point.y() - center.y())**2)
+        points = []
+        num_points = max(16, int(radius / 2))  # More points for larger circles
+        for i in range(num_points):
+            angle = 2 * math.pi * i / num_points
+            x = center.x() + radius * math.cos(angle)
+            y = center.y() + radius * math.sin(angle)
+            points.append(QtCore.QPointF(x, y))
+        return points
+
+    def generate_ellipse_contour(self, center: QtCore.QPointF, edge_point: QtCore.QPointF) -> List[QtCore.QPointF]:
+        """Generate an ellipse contour from center and edge point"""
+        dx = abs(edge_point.x() - center.x())
+        dy = abs(edge_point.y() - center.y())
+        points = []
+        num_points = max(20, int((dx + dy) / 2))  # More points for larger ellipses
+        for i in range(num_points):
+            angle = 2 * math.pi * i / num_points
+            x = center.x() + dx * math.cos(angle)
+            y = center.y() + dy * math.sin(angle)
+            points.append(QtCore.QPointF(x, y))
+        return points
+
+    def generate_rectangle_contour(self, corner1: QtCore.QPointF, corner2: QtCore.QPointF) -> List[QtCore.QPointF]:
+        """Generate a rectangle contour from two opposite corners"""
+        x1, y1 = corner1.x(), corner1.y()
+        x2, y2 = corner2.x(), corner2.y()
+        min_x, max_x = min(x1, x2), max(x1, x2)
+        min_y, max_y = min(y1, y2), max(y1, y2)
+        return [
+            QtCore.QPointF(min_x, min_y),
+            QtCore.QPointF(max_x, min_y),
+            QtCore.QPointF(max_x, max_y),
+            QtCore.QPointF(min_x, max_y)
+        ]
+
+    def set_active_tool(self, tool_name: Optional[str]):
+        prev = getattr(self, 'active_tool', None)
+        self.active_tool = tool_name
+        if prev == 'set_size' and tool_name != 'set_size':
+            self._measuring = False
+            self._measure_start = None
+            self._measure_end = None
+            self._last_mouse_pos = None
+        if prev == 'add_contour' and tool_name != 'add_contour':
+            self.current_contour = []
+            self.shape_start_point = None
+            self.shape_current_point = None
+        if tool_name == 'quad' and self.quad is None and self._pixmap:
+            img_w = self._pixmap.width()
+            img_h = self._pixmap.height()
+            inset_x = img_w * 0.05
+            inset_y = img_h * 0.05
+            quad = [(inset_x, inset_y), (img_w - inset_x, inset_y), (img_w - inset_x, img_h - inset_y), (inset_x, img_h - inset_y)]
+            self.set_quad(quad)
+            # clear last mouse pos so loupe doesn't cover handles immediately
+            self._last_mouse_pos = None
+        self.update()
+
+    def set_quad(self, quad_points: List[Tuple[float, float]]):
+        self.quad = [QtCore.QPointF(float(x), float(y)) for (x, y) in quad_points]
+        self.update()
+
+    def get_quad(self) -> Optional[List[Tuple[float, float]]]:
+        if not self.quad:
+            return None
+        return [(p.x(), p.y()) for p in self.quad]
+
+
+class MainWindow(QtWidgets.QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle('Image Rectifier & Ruler')
+        self.resize(1000, 700)
+
+        # app state
+        self.image_original: Optional[QtGui.QImage] = None
+        self.image_rectified: Optional[QtGui.QImage] = None
+        self.pixels_per_mm: Optional[float] = None
+        self.stl_preview_window = None  # STL preview window
+
+        # UI
+        self._setup_ui()
+        # load persisted calibration if present
+        try:
+            self._load_calibration()
+        except Exception:
+            pass
+
+    def _setup_ui(self):
+        # central viewport
+        self.viewport = ViewportWidget()
+        self.setCentralWidget(self.viewport)
+
+        # left toolbar with text labels under icons - made wider for better layout
+        left_toolbar = QtWidgets.QToolBar('Tools')
+        left_toolbar.setOrientation(QtCore.Qt.Vertical)
+        left_toolbar.setIconSize(QtCore.QSize(48, 48))
+        left_toolbar.setToolButtonStyle(QtCore.Qt.ToolButtonTextUnderIcon)
+        left_toolbar.setMinimumWidth(120)  # Make toolbar wider
+        self.addToolBar(QtCore.Qt.LeftToolBarArea, left_toolbar)
+
+        def make_square_icon(fg: str, bg: str, label: str, size=48):
+            pix = QtGui.QPixmap(size, size)
+            pix.fill(QtGui.QColor(bg))
+            p = QtGui.QPainter(pix)
+            p.setRenderHint(QtGui.QPainter.Antialiasing)
+            brush = QtGui.QBrush(QtGui.QColor(fg))
+            p.fillRect(8, 8, size - 16, size - 16, brush)
+            font = QtGui.QFont('Sans', max(10, size // 4), QtGui.QFont.Weight.Bold)
+            p.setFont(font)
+            p.setPen(QtGui.QPen(QtGui.QColor('white')))  # White text for better contrast
+            p.drawText(pix.rect(), QtCore.Qt.AlignCenter, label[:1].upper())
+            p.end()
+            return QtGui.QIcon(pix)
+
+        icon_quad = make_square_icon('#00C8FF', '#222222', 'Q')
+        icon_rectify = make_square_icon('#2ECC71', '#222222', 'R')
+        icon_set_size = make_square_icon('#FFD166', '#222222', 'S')
+        icon_add = make_square_icon('#FF6B6B', '#222222', 'P')  # P for Polygon
+        icon_circle = make_square_icon('#FF6B6B', '#333333', 'C')  # C for Circle
+        icon_ellipse = make_square_icon('#FF6B6B', '#444444', 'E')  # E for Ellipse
+        icon_rect = make_square_icon('#FF6B6B', '#555555', '⬜')  # Rectangle symbol
+
+        # actions
+        self.action_quad = QtGui.QAction(icon_quad, 'Quad', self)
+        self.action_quad.setToolTip('Select Quad (1)')
+        self.action_quad.setCheckable(True)
+
+        self.action_rectify = QtGui.QAction(icon_rectify, 'Rectify', self)
+        self.action_rectify.setToolTip('Rectify the image (2)')
+        self.action_rectify.triggered.connect(self.on_rectify)
+
+        self.action_set_size = QtGui.QAction(icon_set_size, 'Set Size', self)
+        self.action_set_size.setToolTip('Set Size (3)')
+        self.action_set_size.setCheckable(True)
+
+        self.action_add_contour = QtGui.QAction(icon_add, 'Polygon', self)
+        self.action_add_contour.setToolTip('Add Polygon Contour (4)')
+        self.action_add_contour.setCheckable(True)
+        self.action_add_contour.setEnabled(False)
+
+        self.action_add_circle = QtGui.QAction(icon_circle, 'Circle', self)
+        self.action_add_circle.setToolTip('Add Circle Contour (5)')
+        self.action_add_circle.setCheckable(True)
+        self.action_add_circle.setEnabled(False)
+
+        self.action_add_ellipse = QtGui.QAction(icon_ellipse, 'Ellipse', self)
+        self.action_add_ellipse.setToolTip('Add Ellipse Contour (6)')
+        self.action_add_ellipse.setCheckable(True)
+        self.action_add_ellipse.setEnabled(False)
+
+        self.action_add_rect = QtGui.QAction(icon_rect, 'Rectangle', self)
+        self.action_add_rect.setToolTip('Add Rectangle Contour (7)')
+        self.action_add_rect.setCheckable(True)
+        self.action_add_rect.setEnabled(False)
+
+        mode_group = QtGui.QActionGroup(self)
+        mode_group.setExclusive(True)
+        mode_group.addAction(self.action_quad)
+        mode_group.addAction(self.action_set_size)
+        mode_group.addAction(self.action_add_contour)
+        mode_group.addAction(self.action_add_circle)
+        mode_group.addAction(self.action_add_ellipse)
+        mode_group.addAction(self.action_add_rect)
+
+        # Connect actions to contour mode switching
+        self.action_quad.toggled.connect(lambda checked: self.viewport.set_active_tool('quad' if checked else None))
+        self.action_set_size.toggled.connect(lambda checked: self.viewport.set_active_tool('set_size' if checked else None))
+        
+        def set_contour_mode(mode, checked):
+            if checked:
+                self.viewport.set_active_tool('add_contour')
+                self.viewport.set_contour_mode(mode)
+            else:
+                self.viewport.set_active_tool(None)
+        
+        self.action_add_contour.toggled.connect(lambda checked: set_contour_mode('polygon', checked))
+        self.action_add_circle.toggled.connect(lambda checked: set_contour_mode('circle', checked))
+        self.action_add_ellipse.toggled.connect(lambda checked: set_contour_mode('ellipse', checked))
+        self.action_add_rect.toggled.connect(lambda checked: set_contour_mode('rectangle', checked))
+
+        left_toolbar.addAction(self.action_quad)
+        left_toolbar.addAction(self.action_rectify)
+        left_toolbar.addAction(self.action_set_size)
+        left_toolbar.addSeparator()  # Visual separator for contour tools
+        left_toolbar.addAction(self.action_add_contour)
+        left_toolbar.addAction(self.action_add_circle)
+        left_toolbar.addAction(self.action_add_ellipse)
+        left_toolbar.addAction(self.action_add_rect)
+
+        # keyboard shortcuts
+        self.action_quad.setShortcut('1')
+        self.action_rectify.setShortcut('2')
+        self.action_set_size.setShortcut('3')
+        self.action_add_contour.setShortcut('4')
+        self.action_add_circle.setShortcut('5')
+        self.action_add_ellipse.setShortcut('6')
+        self.action_add_rect.setShortcut('7')
+
+        # right dock: layers with enhanced controls
+        self.layers_panel = LayersPanel(self)
+        
+        right_dock = QtWidgets.QDockWidget('Layers', self)
+        right_dock.setAllowedAreas(QtCore.Qt.RightDockWidgetArea)
+        right_dock.setWidget(self.layers_panel)
+        right_dock.setMinimumWidth(200)  # Make layers panel wider
+        self.addDockWidget(QtCore.Qt.RightDockWidgetArea, right_dock)
+        
+        # Track hidden layers
+        self.hidden_layers = set()
+
+        # file menu
+        file_menu = self.menuBar().addMenu('&File')
+        open_action = QtGui.QAction('Load Image', self)
+        open_action.setShortcut('Ctrl+O')
+        open_action.triggered.connect(self.load_image_dialog)
+        file_menu.addAction(open_action)
+
+        reopen_action = QtGui.QAction('Re-open original', self)
+        reopen_action.triggered.connect(self.reopen_original)
+        file_menu.addAction(reopen_action)
+
+        export_action = QtGui.QAction('Export STL', self)
+        export_action.setShortcut('Ctrl+E')
+        export_action.triggered.connect(self.export_stl)
+        file_menu.addAction(export_action)
+
+        preview_action = QtGui.QAction('STL Preview', self)
+        preview_action.setShortcut('Ctrl+P')
+        preview_action.triggered.connect(self.show_stl_preview)
+        file_menu.addAction(preview_action)
+
+        # status bar
+        self.status = self.statusBar()
+        self.status.showMessage('Ready')
+
+        # connect signals
+        self.viewport.measurement_finished.connect(self.on_measurement_finished)
+
+    def _enable_contour_actions(self, enabled: bool):
+        """Enable or disable all contour drawing actions"""
+        self.action_add_contour.setEnabled(enabled)
+        self.action_add_circle.setEnabled(enabled)
+        self.action_add_ellipse.setEnabled(enabled)
+        self.action_add_rect.setEnabled(enabled)
+
+    def load_image_dialog(self):
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(self, 'Open image', '', 'Images (*.png *.jpg *.jpeg *.bmp)')
+        if not path:
+            return
+        qimg = QtGui.QImage(path)
+        if qimg.isNull():
+            QtWidgets.QMessageBox.warning(self, 'Load image', 'Failed to load image')
+            return
+        self.image_original = qimg.copy()
+        self.image_rectified = None
+        self.pixels_per_mm = None
+        # disable add_contour until rectified and sized
+        self._enable_contour_actions(False)
+        self.action_set_size.setChecked(False)
+        self.action_quad.setChecked(False)
+        self.viewport.contours = []
+        self.viewport.current_contour = []
+        self.viewport.load_image(qimg)
+
+    def reopen_original(self):
+        if self.image_original is None:
+            QtWidgets.QMessageBox.information(self, 'Re-open', 'No original image loaded')
+            return
+        self.image_rectified = None
+        self._enable_contour_actions(False)
+        self.viewport.contours = []
+        self.viewport.current_contour = []
+        self.viewport.load_image(self.image_original)
+
+    def show_stl_preview(self):
+        """Show STL preview window"""
+        if not self.viewport.contours:
+            QtWidgets.QMessageBox.information(self, 'STL Preview', 'No contours to preview. Add some contours first.')
+            return
+        if self.pixels_per_mm is None:
+            QtWidgets.QMessageBox.information(self, 'STL Preview', 'Set Size to calibrate scale before STL preview.')
+            return
+            
+        # Create or show existing preview window
+        if not hasattr(self, 'stl_preview_window') or self.stl_preview_window is None:
+            self.stl_preview_window = STLPreviewWindow(self)
+            
+        self.stl_preview_window.set_contours(self.viewport.contours, self.pixels_per_mm)
+        self.stl_preview_window.show()
+        self.stl_preview_window.raise_()
+        self.stl_preview_window.activateWindow()
+
+    def add_layer(self, contour: List[QtCore.QPointF]):
+        name = f'Contour {len(self.viewport.contours)}'
+        self.layers_panel.add_layer(name)
+
+    def layer_visibility_changed(self, layer_index, is_hidden):
+        """Called when layer visibility is toggled"""
+        if is_hidden:
+            self.hidden_layers.add(layer_index)
+        else:
+            self.hidden_layers.discard(layer_index)
+        self.viewport.update()
+        
+    def delete_layer_by_index(self, layer_index):
+        """Called when layer delete button is clicked"""
+        try:
+            # Remove from contours
+            if 0 <= layer_index < len(self.viewport.contours):
+                del self.viewport.contours[layer_index]
+                
+            # Remove from layers panel
+            self.layers_panel.remove_layer(layer_index)
+            
+            # Update hidden layers set after deletion
+            self.hidden_layers = {i-1 if i > layer_index else i for i in self.hidden_layers if i != layer_index}
+            
+            self.viewport.update()
+        except Exception as e:
+            print(f"Error deleting layer: {e}")
+
+    def _on_layer_selection_changed(self):
+        # Legacy method - keeping for compatibility but not used with new LayersPanel
+        pass
+
+    def _on_hide_layer(self):
+        # Legacy method - keeping for compatibility but not used with new LayersPanel  
+        pass
+
+    def _on_delete_layer(self):
+        # Legacy method - keeping for compatibility but not used with new LayersPanel
+        pass
+
+    def _on_layer_context(self, pos):
+        # Legacy context menu - no longer used with new LayersPanel
+        pass
+        
+
+    def on_measurement_finished(self, pixels: float):
+        mm, ok = QtWidgets.QInputDialog.getDouble(self, 'Set Size', 'Enter real length in mm for measured segment:', decimals=3)
+        if ok and mm > 0:
+            pixels_per_mm = pixels / mm
+            self.pixels_per_mm = pixels_per_mm
+            self.status.showMessage(f'Calibrated: {pixels_per_mm:.4f} px/mm')
+            # enable Add Contour only if image is rectified
+            if self.image_rectified is not None:
+                self._enable_contour_actions(True)
+            # save calibration to disk
+            try:
+                self._save_calibration()
+            except Exception:
+                pass
+
+    def on_rectify(self):
+        if cv2 is None or np is None:
+            QtWidgets.QMessageBox.warning(self, 'Rectify', 'OpenCV is not available')
+            return
+        quad = self.viewport.get_quad()
+        if not quad:
+            QtWidgets.QMessageBox.information(self, 'Rectify', 'Rectify the image first.')
+            return
+        # if image already rectified, warn user that contours will be cleared
+        if self.image_rectified is not None and self.viewport.contours:
+            resp = QtWidgets.QMessageBox.question(self, 'Re-rectify', 'Re-rectifying will clear existing contours. Continue?')
+            if resp != QtWidgets.QMessageBox.StandardButton.Yes:
+                return
+            # clear contours
+            self.viewport.contours = []
+            self.viewport.current_contour = []
+
+        src = np.array(quad, dtype=np.float32)
+        # compute target width/height from edge lengths (top/bottom and left/right)
+        def dist(a, b):
+            return float(np.hypot(a[0] - b[0], a[1] - b[1]))
+
+        widthA = dist(src[0], src[1])
+        widthB = dist(src[3], src[2])
+        heightA = dist(src[0], src[3])
+        heightB = dist(src[1], src[2])
+        maxW = max(1, int(max(widthA, widthB)))
+        maxH = max(1, int(max(heightA, heightB)))
+        pad_w = int(maxW * 0.10)
+        pad_h = int(maxH * 0.10)
+        W = maxW + 2 * pad_w
+        H = maxH + 2 * pad_h
+        dst = np.array([[pad_w, pad_h], [W - pad_w - 1, pad_h], [W - pad_w - 1, H - pad_h - 1], [pad_w, H - pad_h - 1]], dtype=np.float32)
+        try:
+            qimg = self.viewport._pixmap.toImage().convertToFormat(QtGui.QImage.Format.Format_RGBA8888)
+            w0, h0 = qimg.width(), qimg.height()
+            bpl = qimg.bytesPerLine()
+            buf = bytes(qimg.constBits())
+            arr2d = np.frombuffer(buf, dtype=np.uint8).reshape((h0, bpl))
+            rgba = arr2d[:, : w0 * 4].reshape((h0, w0, 4))
+            bgr = cv2.cvtColor(rgba, cv2.COLOR_RGBA2BGR)
+            M = cv2.getPerspectiveTransform(src, dst)
+            warped = cv2.warpPerspective(bgr, M, (W, H))
+            rgba = cv2.cvtColor(warped, cv2.COLOR_BGR2RGBA)
+            h2, w2, _ = rgba.shape
+            qimg2 = QtGui.QImage(rgba.data, w2, h2, QtGui.QImage.Format.Format_RGBA8888).copy()
+            # set rectified image state and load
+            self.image_rectified = qimg2.copy()
+            self.viewport.load_image(qimg2)
+            # clear quad selection after successful rectify
+            self.viewport.quad = None
+            # enable Add Contour only if pixels_per_mm already set
+            if self.pixels_per_mm is not None:
+                self._enable_contour_actions(True)
+        except Exception as e:
+            QtWidgets.QMessageBox.warning(self, 'Rectify', f'Failed: {e}')
+
+    def _save_calibration(self):
+        if self.pixels_per_mm is None:
+            return
+        cfg = {'pixels_per_mm': float(self.pixels_per_mm)}
+        try:
+            path = os.path.join(os.path.dirname(__file__), 'calibration.json')
+            with open(path, 'w', encoding='utf-8') as f:
+                json.dump(cfg, f)
+        except Exception:
+            pass
+
+    def _load_calibration(self):
+        path = os.path.join(os.path.dirname(__file__), 'calibration.json')
+        if not os.path.exists(path):
+            return
+        try:
+            with open(path, 'r', encoding='utf-8') as f:
+                cfg = json.load(f)
+            v = cfg.get('pixels_per_mm')
+            if v:
+                self.pixels_per_mm = float(v)
+                self.status.showMessage(f'Loaded calibration: {self.pixels_per_mm:.4f} px/mm')
+        except Exception:
+            pass
+
+    def generate_trimesh_stl(self, contours, pixels_per_mm):
+        """Generate 3D mesh from contours using trimesh"""
+        if not trimesh:
+            raise ImportError("trimesh not available")
+            
+        import numpy as np
+        
+        all_vertices = []
+        all_faces = []
+        vertex_offset = 0
+        
+        layer_height = 0.2  # 0.2mm per layer for precise thin elements
+        
+        for layer_idx, contour in enumerate(contours):
+            # Convert contour points to mm coordinates
+            points_mm = []
+            for pt in contour:
+                x_mm = pt.x() / pixels_per_mm
+                y_mm = pt.y() / pixels_per_mm
+                points_mm.append([x_mm, y_mm])
+                
+            if len(points_mm) < 3:
+                continue
+                
+            # Create bottom and top vertices for this layer
+            z_bottom = layer_idx * layer_height
+            z_top = (layer_idx + 1) * layer_height
+            
+            layer_vertices = []
+            # Bottom vertices
+            for x, y in points_mm:
+                layer_vertices.append([x, y, z_bottom])
+            # Top vertices  
+            for x, y in points_mm:
+                layer_vertices.append([x, y, z_top])
+                
+            n_points = len(points_mm)
+            
+            # Side faces (connect bottom to top)
+            for i in range(n_points):
+                next_i = (i + 1) % n_points
+                
+                # Two triangles per side face
+                # Triangle 1: bottom[i], bottom[next_i], top[i]
+                face1 = [vertex_offset + i, vertex_offset + next_i, vertex_offset + n_points + i]
+                # Triangle 2: bottom[next_i], top[next_i], top[i]  
+                face2 = [vertex_offset + next_i, vertex_offset + n_points + next_i, vertex_offset + n_points + i]
+                
+                all_faces.extend([face1, face2])
+                
+            # Top and bottom faces (triangulate polygon)
+            try:
+                # Simple fan triangulation for now
+                for i in range(1, n_points - 1):
+                    # Bottom face (clockwise)
+                    bottom_face = [vertex_offset, vertex_offset + i + 1, vertex_offset + i]
+                    # Top face (counter-clockwise)
+                    top_face = [vertex_offset + n_points, vertex_offset + n_points + i, vertex_offset + n_points + i + 1]
+                    all_faces.extend([bottom_face, top_face])
+            except Exception:
+                pass
+                
+            all_vertices.extend(layer_vertices)
+            vertex_offset += len(layer_vertices)
+            
+        if not all_vertices:
+            raise ValueError("No valid geometry generated")
+            
+        # Create trimesh object
+        mesh = trimesh.Trimesh(vertices=np.array(all_vertices), faces=np.array(all_faces))
+        mesh.remove_degenerate_faces()
+        mesh.remove_duplicate_faces()
+        
+        return mesh
+
+    def export_stl(self):
+        """Export contours as STL file"""
+        if not self.viewport.contours:
+            QtWidgets.QMessageBox.information(self, 'Export STL', 'No contours to export')
+            return
+        if self.pixels_per_mm is None:
+            QtWidgets.QMessageBox.warning(self, 'Export STL', 'Set Size to calibrate scale before exporting')
+            return
+            
+        filename, _ = QtWidgets.QFileDialog.getSaveFileName(
+            self, 'Export STL', 'contours.stl', 'STL Files (*.stl)')
+        if not filename:
+            return
+            
+        try:
+            mesh = self.generate_trimesh_stl(self.viewport.contours, self.pixels_per_mm)
+            if mesh:
+                mesh.export(filename)
+                self.status.showMessage(f'STL exported: {filename}')
+            else:
+                QtWidgets.QMessageBox.warning(self, 'Export STL', 'Failed to generate mesh')
+        except Exception as e:
+            QtWidgets.QMessageBox.warning(self, 'Export STL', f'Export failed: {e}')
+
+
+class STLPreviewWidget(QOpenGLWidget if OPENGL_AVAILABLE else QtWidgets.QWidget):
+    """3D STL preview widget with OpenGL rendering"""
+    
+    def __init__(self):
+        super().__init__()
+        self.setMinimumSize(400, 300)
+        self.mesh = None
+        self.rotation_x = 15.0
+        self.rotation_y = 45.0
+        self.zoom = 1.0
+        self.last_pos = None
+        self.setMouseTracking(True)
+        
+        if OPENGL_AVAILABLE:
+            # OpenGL is available - use proper 3D rendering
+            self.vertices = []
+            self.faces = []
+        
+    def set_mesh(self, mesh):
+        self.mesh = mesh
+        if OPENGL_AVAILABLE and mesh and hasattr(mesh, 'vertices') and hasattr(mesh, 'faces'):
+            # Prepare mesh data for OpenGL
+            self.vertices = mesh.vertices.flatten().astype('float32')
+            self.faces = mesh.faces.flatten().astype('uint32')
+        self.update()
+        
+    def initializeGL(self):
+        if not OPENGL_AVAILABLE:
+            return
+            
+        # Enable depth testing
+        glEnable(GL_DEPTH_TEST)
+        glDepthFunc(GL_LESS)
+        
+        # Enable lighting
+        glEnable(GL_LIGHTING)
+        glEnable(GL_LIGHT0)
+        
+        # Set background color (dark gray)
+        glClearColor(0.2, 0.2, 0.2, 1.0)
+        
+        # Set up lighting
+        light_position = [2.0, 2.0, 2.0, 1.0]
+        light_diffuse = [0.8, 0.8, 0.8, 1.0]
+        light_ambient = [0.3, 0.3, 0.3, 1.0]
+        
+        glLightfv(GL_LIGHT0, GL_POSITION, light_position)
+        glLightfv(GL_LIGHT0, GL_DIFFUSE, light_diffuse)
+        glLightfv(GL_LIGHT0, GL_AMBIENT, light_ambient)
+        
+        # Set material properties
+        material_diffuse = [0.7, 0.5, 0.3, 1.0]  # Orange-brown color
+        material_ambient = [0.3, 0.2, 0.1, 1.0]
+        material_specular = [0.5, 0.5, 0.5, 1.0]
+        material_shininess = 32.0
+        
+        glMaterialfv(GL_FRONT_AND_BACK, GL_DIFFUSE, material_diffuse)
+        glMaterialfv(GL_FRONT_AND_BACK, GL_AMBIENT, material_ambient)
+        glMaterialfv(GL_FRONT_AND_BACK, GL_SPECULAR, material_specular)
+        glMaterialfv(GL_FRONT_AND_BACK, GL_SHININESS, material_shininess)
+        
+    def resizeGL(self, width, height):
+        if not OPENGL_AVAILABLE:
+            return
+            
+        glViewport(0, 0, width, height)
+        glMatrixMode(GL_PROJECTION)
+        glLoadIdentity()
+        
+        # Set up perspective projection
+        aspect = width / height if height != 0 else 1
+        gluPerspective(45.0, aspect, 0.1, 100.0)
+        
+        glMatrixMode(GL_MODELVIEW)
+        
+    def paintGL(self):
+        if not OPENGL_AVAILABLE:
+            return
+            
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
+        glLoadIdentity()
+        
+        # Set up camera
+        glTranslatef(0.0, 0.0, -5.0 / self.zoom)
+        glRotatef(self.rotation_x, 1.0, 0.0, 0.0)
+        glRotatef(self.rotation_y, 0.0, 1.0, 0.0)
+        
+        # Draw mesh if available
+        if self.mesh and hasattr(self.mesh, 'vertices') and hasattr(self.mesh, 'faces'):
+            self.draw_mesh()
+            
+    def draw_mesh(self):
+        if not OPENGL_AVAILABLE or not self.mesh:
+            return
+            
+        try:
+            vertices = self.mesh.vertices
+            faces = self.mesh.faces
+            
+            # Calculate mesh center for better viewing
+            center = vertices.mean(axis=0)
+            centered_vertices = vertices - center
+            
+            # Scale mesh to fit in view
+            max_extent = abs(centered_vertices).max()
+            if max_extent > 0:
+                scale = 2.0 / max_extent
+                centered_vertices *= scale
+            
+            # Draw triangles
+            glBegin(GL_TRIANGLES)
+            for face in faces:
+                # Calculate normal for this face
+                v0 = centered_vertices[face[0]]
+                v1 = centered_vertices[face[1]]
+                v2 = centered_vertices[face[2]]
+                
+                # Calculate face normal
+                edge1 = v1 - v0
+                edge2 = v2 - v0
+                normal = [
+                    edge1[1] * edge2[2] - edge1[2] * edge2[1],
+                    edge1[2] * edge2[0] - edge1[0] * edge2[2],
+                    edge1[0] * edge2[1] - edge1[1] * edge2[0]
+                ]
+                
+                # Normalize
+                length = (normal[0]**2 + normal[1]**2 + normal[2]**2)**0.5
+                if length > 0:
+                    normal = [n/length for n in normal]
+                
+                glNormal3fv(normal)
+                
+                # Draw triangle vertices
+                glVertex3fv(v0)
+                glVertex3fv(v1)
+                glVertex3fv(v2)
+                
+            glEnd()
+            
+        except Exception as e:
+            print(f"Error drawing mesh: {e}")
+        
+    def paintEvent(self, event):
+        if OPENGL_AVAILABLE:
+            # Use OpenGL rendering
+            return
+        else:
+            # Fallback rendering for when OpenGL is not available
+            painter = QtGui.QPainter(self)
+            painter.fillRect(self.rect(), QtGui.QColor(50, 50, 50))
+            
+            if not self.mesh:
+                painter.setPen(QtGui.QColor(150, 150, 150))
+                painter.drawText(self.rect(), QtCore.Qt.AlignCenter, "No STL mesh to preview\n\nUse mouse to rotate:\nLeft drag - rotate\nWheel - zoom")
+                return
+                
+            # Show mesh information
+            painter.setPen(QtGui.QColor(100, 200, 255))
+            info_text = f"STL Preview\n(OpenGL not available - showing info only)\n\nFaces: {len(self.mesh.faces) if hasattr(self.mesh, 'faces') else 'N/A'}\nVertices: {len(self.mesh.vertices) if hasattr(self.mesh, 'vertices') else 'N/A'}\n\nRotation: {self.rotation_x:.1f}°, {self.rotation_y:.1f}°\nZoom: {self.zoom:.2f}"
+            painter.drawText(self.rect(), QtCore.Qt.AlignCenter, info_text)
+        
+    def mousePressEvent(self, event):
+        if event.button() == QtCore.Qt.LeftButton:
+            self.last_pos = event.position() if hasattr(event, 'position') else event.pos()
+            
+    def mouseMoveEvent(self, event):
+        if self.last_pos and (event.buttons() & QtCore.Qt.LeftButton):
+            pos = event.position() if hasattr(event, 'position') else event.pos()
+            dx = pos.x() - self.last_pos.x()
+            dy = pos.y() - self.last_pos.y()
+            
+            self.rotation_y += dx * 0.5
+            self.rotation_x += dy * 0.5
+            
+            # Clamp rotation
+            self.rotation_x = max(-90, min(90, self.rotation_x))
+            self.rotation_y = self.rotation_y % 360
+            
+            self.last_pos = pos
+            self.update()
+            
+    def mouseReleaseEvent(self, event):
+        self.last_pos = None
+        
+    def wheelEvent(self, event):
+        delta = event.angleDelta().y() / 120.0
+        self.zoom *= (1.1 if delta > 0 else 0.9)
+        self.zoom = max(0.1, min(5.0, self.zoom))
+        self.update()
+
+
+class STLPreviewWindow(QtWidgets.QDialog):
+    """STL Preview window with 3D navigation"""
+    
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle('STL Preview')
+        self.setModal(False)
+        self.resize(600, 500)
+        
+        layout = QtWidgets.QVBoxLayout(self)
+        
+        # Info bar
+        info_layout = QtWidgets.QHBoxLayout()
+        self.info_label = QtWidgets.QLabel("No STL loaded")
+        info_layout.addWidget(self.info_label)
+        
+        self.refresh_btn = QtWidgets.QPushButton("Refresh")
+        self.refresh_btn.clicked.connect(self.refresh_preview)
+        info_layout.addWidget(self.refresh_btn)
+        
+        self.export_btn = QtWidgets.QPushButton("Export STL...")
+        self.export_btn.clicked.connect(self.export_stl)
+        info_layout.addWidget(self.export_btn)
+        
+        layout.addLayout(info_layout)
+        
+        # 3D preview widget with proper OpenGL rendering
+        self.preview_widget = STLPreviewWidget()
+            
+        layout.addWidget(self.preview_widget)
+        
+        # Status
+        self.status_label = QtWidgets.QLabel("Ready")
+        layout.addWidget(self.status_label)
+        
+    def set_contours(self, contours, pixels_per_mm=None):
+        """Generate STL mesh from contours"""
+        if not contours or not pixels_per_mm:
+            self.info_label.setText("No contours or calibration available")
+            return
+            
+        try:
+            if trimesh:
+                # Generate STL using trimesh
+                mesh = self.generate_trimesh_stl(contours, pixels_per_mm)
+                self.preview_widget.set_mesh(mesh)
+                self.info_label.setText(f"STL generated: {len(contours)} layers, {len(mesh.faces)} faces")
+            else:
+                self.info_label.setText("trimesh not available - install with: pip install trimesh")
+        except Exception as e:
+            self.status_label.setText(f"STL generation failed: {e}")
+            
+    def generate_trimesh_stl(self, contours, pixels_per_mm):
+        """Generate 3D mesh from contours using trimesh"""
+        import numpy as np
+        
+        all_vertices = []
+        all_faces = []
+        vertex_offset = 0
+        
+        layer_height = 0.2  # 0.2mm per layer for precise thin elements
+        
+        for layer_idx, contour in enumerate(contours):
+            # Convert contour points to mm coordinates
+            points_mm = []
+            for pt in contour:
+                x_mm = pt.x() / pixels_per_mm
+                y_mm = pt.y() / pixels_per_mm
+                points_mm.append([x_mm, y_mm])
+                
+            if len(points_mm) < 3:
+                continue
+                
+            # Create bottom and top vertices for this layer
+            z_bottom = layer_idx * layer_height
+            z_top = (layer_idx + 1) * layer_height
+            
+            layer_vertices = []
+            # Bottom vertices
+            for x, y in points_mm:
+                layer_vertices.append([x, y, z_bottom])
+            # Top vertices  
+            for x, y in points_mm:
+                layer_vertices.append([x, y, z_top])
+                
+            n_points = len(points_mm)
+            
+            # Side faces (connect bottom to top)
+            for i in range(n_points):
+                next_i = (i + 1) % n_points
+                
+                # Two triangles per side face
+                # Triangle 1: bottom[i], bottom[next_i], top[i]
+                face1 = [vertex_offset + i, vertex_offset + next_i, vertex_offset + n_points + i]
+                # Triangle 2: bottom[next_i], top[next_i], top[i]  
+                face2 = [vertex_offset + next_i, vertex_offset + n_points + next_i, vertex_offset + n_points + i]
+                
+                all_faces.extend([face1, face2])
+                
+            # Top and bottom faces (triangulate polygon)
+            try:
+                # Simple fan triangulation for now
+                for i in range(1, n_points - 1):
+                    # Bottom face (clockwise)
+                    bottom_face = [vertex_offset, vertex_offset + i + 1, vertex_offset + i]
+                    # Top face (counter-clockwise)
+                    top_face = [vertex_offset + n_points, vertex_offset + n_points + i, vertex_offset + n_points + i + 1]
+                    all_faces.extend([bottom_face, top_face])
+            except Exception:
+                pass
+                
+            all_vertices.extend(layer_vertices)
+            vertex_offset += len(layer_vertices)
+            
+        if not all_vertices:
+            raise ValueError("No valid geometry generated")
+            
+        # Create trimesh object
+        mesh = trimesh.Trimesh(vertices=np.array(all_vertices), faces=np.array(all_faces))
+        mesh.remove_degenerate_faces()
+        mesh.remove_duplicate_faces()
+        
+        return mesh
+        
+    def refresh_preview(self):
+        """Refresh the STL preview from current contours"""
+        try:
+            main_window = self.parent()
+            if hasattr(main_window, 'viewport') and hasattr(main_window, 'pixels_per_mm'):
+                contours = main_window.viewport.contours
+                pixels_per_mm = main_window.pixels_per_mm
+                self.set_contours(contours, pixels_per_mm)
+        except Exception as e:
+            self.status_label.setText(f"Refresh failed: {e}")
+            
+    def export_stl(self):
+        """Export STL file"""
+        try:
+            if not hasattr(self.preview_widget, 'mesh') or not self.preview_widget.mesh:
+                QtWidgets.QMessageBox.warning(self, "Export STL", "No mesh to export")
+                return
+                
+            filename, _ = QtWidgets.QFileDialog.getSaveFileName(
+                self, "Export STL", "model.stl", "STL Files (*.stl)")
+            if filename:
+                self.preview_widget.mesh.export(filename)
+                self.status_label.setText(f"STL exported to {filename}")
+        except Exception as e:
+            QtWidgets.QMessageBox.warning(self, "Export STL", f"Export failed: {e}")
+
+
+def main():
+    app = QtWidgets.QApplication(sys.argv)
+    app.setStyle('Fusion')
+    w = MainWindow()
+    w.show()
+    sys.exit(app.exec())
+
+
+if __name__ == '__main__':
+    main()
