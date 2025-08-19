@@ -33,7 +33,7 @@ A professional PySide6 application for precise image rectification, measurement,
 
 ```bash
 # Clone repository
-git clone <repository-url>
+git clone https://github.com/ussdeveloper/3d-dimensions-capture.git
 cd 3d-dimensions-capture
 
 # Create virtual environment
@@ -172,6 +172,8 @@ pip install trimesh
 - Use text-based preview mode
 
 ## Contributing
+
+**Repository**: https://github.com/ussdeveloper/3d-dimensions-capture
 
 1. Fork repository
 2. Create feature branch

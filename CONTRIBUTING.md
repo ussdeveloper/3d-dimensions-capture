@@ -10,7 +10,7 @@ Thank you for your interest in contributing to this project! This document provi
 - Virtual environment tools
 
 ### Setup Steps
-1. Fork the repository
+1. Fork the repository on GitHub: https://github.com/ussdeveloper/3d-dimensions-capture
 2. Clone your fork:
    ```bash
    git clone https://github.com/your-username/3d-dimensions-capture.git
