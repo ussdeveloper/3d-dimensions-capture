@@ -65,8 +65,8 @@ class LayerItemWidget(QtWidgets.QWidget):
         layout.setContentsMargins(4, 2, 4, 2)
         layout.setSpacing(4)
         
-        # Finger icon for hide/show with two-color design
-        self.hide_btn = QtWidgets.QPushButton("�")
+        # Eye icon for hide/show with two-color design
+        self.hide_btn = QtWidgets.QPushButton("●")  # Visible (eye open)
         self.hide_btn.setFixedSize(24, 20)
         self.hide_btn.setToolTip("Hide/Show layer")
         self.hide_btn.setStyleSheet("QPushButton { background-color: #4CAF50; color: white; border: none; border-radius: 3px; font-size: 12px; } QPushButton:hover { background-color: #45a049; }")
@@ -74,7 +74,7 @@ class LayerItemWidget(QtWidgets.QWidget):
         
         # Layer name
         self.name_label = QtWidgets.QLabel(layer_name)
-        self.name_label.setStyleSheet("QLabel { background: transparent; }")
+        self.name_label.setStyleSheet("QLabel { background: transparent; color: black; }")  # Default black text
         
         # Delete button
         self.delete_btn = QtWidgets.QPushButton("🗑")
@@ -91,12 +91,14 @@ class LayerItemWidget(QtWidgets.QWidget):
     def toggle_visibility(self):
         self.is_hidden = not self.is_hidden
         if self.is_hidden:
-            self.hide_btn.setText("�")  # Pointing down (hidden)
+            self.hide_btn.setText("○")  # Open circle (hidden)
             self.hide_btn.setStyleSheet("QPushButton { background-color: #f44336; color: white; border: none; border-radius: 3px; font-size: 12px; } QPushButton:hover { background-color: #da190b; }")
-            self.setStyleSheet("LayerItemWidget { background: #f5f5f5; border: 1px solid #ccc; color: #888; }")
+            self.name_label.setStyleSheet("QLabel { background: transparent; color: #888; }")  # Gray text for hidden
+            self.setStyleSheet("LayerItemWidget { background: #f5f5f5; border: 1px solid #ccc; }")
         else:
-            self.hide_btn.setText("�")  # Pointing up (visible)
+            self.hide_btn.setText("●")  # Filled circle (visible)
             self.hide_btn.setStyleSheet("QPushButton { background-color: #4CAF50; color: white; border: none; border-radius: 3px; font-size: 12px; } QPushButton:hover { background-color: #45a049; }")
+            self.name_label.setStyleSheet("QLabel { background: transparent; color: black; }")  # Black text for visible
             self.setStyleSheet("LayerItemWidget { background: white; border: 1px solid #ccc; } LayerItemWidget:hover { background: #f0f0f0; }")
             
         # Notify parent
@@ -116,14 +118,15 @@ class LayerItemWidget(QtWidgets.QWidget):
             self.setStyleSheet("LayerItemWidget { background: #e3f2fd; border: 2px solid #2196f3; font-weight: bold; }")
             self.name_label.setStyleSheet("QLabel { background: transparent; color: #1976d2; font-weight: bold; }")
         else:
-            # Reset to normal state
-            self.name_label.setStyleSheet("QLabel { background: transparent; color: black; font-weight: normal; }")
+            # Reset to normal state based on visibility
             if self.is_hidden:
-                self.setStyleSheet("LayerItemWidget { background: #f5f5f5; border: 1px solid #ccc; color: #888; }")
+                self.name_label.setStyleSheet("QLabel { background: transparent; color: #888; font-weight: normal; }")
+                self.setStyleSheet("LayerItemWidget { background: #f5f5f5; border: 1px solid #ccc; }")
             else:
+                self.name_label.setStyleSheet("QLabel { background: transparent; color: black; font-weight: normal; }")
                 self.setStyleSheet("LayerItemWidget { background: white; border: 1px solid #ccc; } LayerItemWidget:hover { background: #f0f0f0; }")
         
-        # Ensure finger icon colors are maintained
+        # Ensure eye icon colors are maintained
         if self.is_hidden:
             self.hide_btn.setStyleSheet("QPushButton { background-color: #f44336; color: white; border: none; border-radius: 3px; font-size: 12px; } QPushButton:hover { background-color: #da190b; }")
         else:
@@ -235,6 +238,11 @@ class ViewportWidget(QtWidgets.QWidget):
         self._measure_start = None
         self._measure_end = None
         self._last_mouse_pos = None
+        # saved measurement line (for re-editing when scale exists)
+        self._saved_measure_start = None
+        self._saved_measure_end = None
+        self._dragging_measure_point = None  # 'start' or 'end' when dragging measure points
+        self._showing_saved_measure = False  # True when showing saved line for editing (not actively drawing)
 
         # contours
         self.contours = []
@@ -350,8 +358,8 @@ class ViewportWidget(QtWidgets.QWidget):
                 poly = QtGui.QPolygonF([QtCore.QPointF(pt.x(), pt.y()) for pt in pts])
                 p.drawPolygon(poly)
 
-        # measuring
-        if self._measuring and self._measure_start and self._measure_end:
+        # measuring - show line when actively measuring or when showing saved line for editing
+        if (self._measuring or self._showing_saved_measure) and self._measure_start and self._measure_end:
             sp = self.image_to_widget(self._measure_start)
             ep = self.image_to_widget(self._measure_end)
             pen = QtGui.QPen(QtGui.QColor(255, 200, 0), 2)
@@ -559,9 +567,29 @@ class ViewportWidget(QtWidgets.QWidget):
 
             if self.active_tool == 'set_size':
                 img_pt = self.widget_to_image(event.pos())
+                
+                # Check if we're clicking on existing measure points (for editing saved line)
+                if self._showing_saved_measure and self._measure_start and self._measure_end:
+                    start_widget = self.image_to_widget(self._measure_start)
+                    end_widget = self.image_to_widget(self._measure_end)
+                    
+                    # Check if clicking near start point
+                    if QtCore.QLineF(event.pos(), start_widget).length() <= self.handle_radius + 4:
+                        self._dragging_measure_point = 'start'
+                        self._measuring = True  # Enable measuring mode for dragging
+                        return
+                    # Check if clicking near end point  
+                    elif QtCore.QLineF(event.pos(), end_widget).length() <= self.handle_radius + 4:
+                        self._dragging_measure_point = 'end'
+                        self._measuring = True  # Enable measuring mode for dragging
+                        return
+                
+                # Start new measurement (either first time or clicking elsewhere when showing saved line)
                 self._measuring = True
+                self._showing_saved_measure = False
                 self._measure_start = QtCore.QPointF(img_pt.x(), img_pt.y())
                 self._measure_end = QtCore.QPointF(img_pt.x(), img_pt.y())
+                self._dragging_measure_point = None
                 self.update()
                 return
 
@@ -661,6 +689,15 @@ class ViewportWidget(QtWidgets.QWidget):
             self.update()
             return
 
+        if self._dragging_measure_point is not None and (event.buttons() & QtCore.Qt.LeftButton):
+            img_pt = self.widget_to_image(event.pos())
+            if self._dragging_measure_point == 'start':
+                self._measure_start = QtCore.QPointF(img_pt.x(), img_pt.y())
+            elif self._dragging_measure_point == 'end':
+                self._measure_end = QtCore.QPointF(img_pt.x(), img_pt.y())
+            self.update()
+            return
+
         if self._measuring:
             img_pt = self.widget_to_image(event.pos())
             self._measure_end = QtCore.QPointF(img_pt.x(), img_pt.y())
@@ -700,12 +737,35 @@ class ViewportWidget(QtWidgets.QWidget):
             self.update()  # Force repaint to hide loupe
             return
 
+        if self._dragging_measure_point is not None and event.button() == QtCore.Qt.LeftButton:
+            self._dragging_measure_point = None
+            # After dragging measure point, finish measurement and save the line
+            if self._measure_start and self._measure_end:
+                dx = self._measure_end.x() - self._measure_start.x()
+                dy = self._measure_end.y() - self._measure_start.y()
+                dist = math.hypot(dx, dy)
+                # Save the current line for future editing
+                self._saved_measure_start = QtCore.QPointF(self._measure_start)
+                self._saved_measure_end = QtCore.QPointF(self._measure_end)
+                try:
+                    self.measurement_finished.emit(float(dist))
+                except Exception:
+                    pass
+            # Return to showing saved measure mode
+            self._measuring = False
+            self._showing_saved_measure = True
+            self.update()
+            return
+
         if self._measuring and event.button() == QtCore.Qt.LeftButton:
             self._measuring = False
             if self._measure_start and self._measure_end:
                 dx = self._measure_end.x() - self._measure_start.x()
                 dy = self._measure_end.y() - self._measure_start.y()
                 dist = math.hypot(dx, dy)
+                # Save the current line for future editing
+                self._saved_measure_start = QtCore.QPointF(self._measure_start)
+                self._saved_measure_end = QtCore.QPointF(self._measure_end)
                 try:
                     self.measurement_finished.emit(float(dist))
                 except Exception:
@@ -852,10 +912,21 @@ class ViewportWidget(QtWidgets.QWidget):
             self._measure_start = None
             self._measure_end = None
             self._last_mouse_pos = None
+            self._dragging_measure_point = None
+            self._showing_saved_measure = False
         if prev == 'add_contour' and tool_name != 'add_contour':
             self.current_contour = []
             self.shape_start_point = None
             self.shape_current_point = None
+        if tool_name == 'set_size':
+            # If switching to Set Size and we have saved measurement + scale exists, restore the line
+            parent_window = self.parent()
+            has_scale = parent_window and hasattr(parent_window, 'pixels_per_mm') and parent_window.pixels_per_mm is not None
+            if has_scale and self._saved_measure_start and self._saved_measure_end:
+                self._measure_start = QtCore.QPointF(self._saved_measure_start)
+                self._measure_end = QtCore.QPointF(self._saved_measure_end)
+                self._showing_saved_measure = True  # Show saved line for editing
+                self._measuring = False  # Not actively drawing, just showing for editing
         if tool_name == 'quad' and self.quad is None and self._pixmap:
             img_w = self._pixmap.width()
             img_h = self._pixmap.height()
@@ -1242,6 +1313,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.viewport.contours = []
         self.viewport.current_contour = []
         self.viewport.load_image(qimg)
+        # Auto-refresh STL preview if open (will clear preview since no contours)
+        self.auto_refresh_stl_preview()
 
     def reopen_original(self):
         if self.image_original is None:
@@ -1252,6 +1325,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.viewport.contours = []
         self.viewport.current_contour = []
         self.viewport.load_image(self.image_original)
+        # Auto-refresh STL preview if open (will clear preview since no contours)  
+        self.auto_refresh_stl_preview()
 
     def show_stl_preview(self):
         """Show STL preview window"""
@@ -1266,14 +1341,27 @@ class MainWindow(QtWidgets.QMainWindow):
         if not hasattr(self, 'stl_preview_window') or self.stl_preview_window is None:
             self.stl_preview_window = STLPreviewWindow(self)
             
-        self.stl_preview_window.set_contours(self.viewport.contours, self.pixels_per_mm)
+        self.stl_preview_window.set_contours(self.viewport.contours, self.pixels_per_mm, self.hidden_layers)
         self.stl_preview_window.show()
         self.stl_preview_window.raise_()
         self.stl_preview_window.activateWindow()
 
+    def auto_refresh_stl_preview(self):
+        """Automatically refresh STL preview if window is open and visible"""
+        if (hasattr(self, 'stl_preview_window') and 
+            self.stl_preview_window is not None and 
+            self.stl_preview_window.isVisible() and
+            self.pixels_per_mm is not None):
+            try:
+                self.stl_preview_window.set_contours(self.viewport.contours, self.pixels_per_mm, self.hidden_layers)
+            except Exception as e:
+                print(f"Auto-refresh STL preview failed: {e}")
+
     def add_layer(self, contour: List[QtCore.QPointF]):
         name = f'Contour {len(self.viewport.contours)}'
         self.layers_panel.add_layer(name)
+        # Auto-refresh STL preview if open
+        self.auto_refresh_stl_preview()
 
     def layer_visibility_changed(self, layer_index, is_hidden):
         """Called when layer visibility is toggled"""
@@ -1282,6 +1370,8 @@ class MainWindow(QtWidgets.QMainWindow):
         else:
             self.hidden_layers.discard(layer_index)
         self.viewport.update()
+        # Auto-refresh STL preview if open
+        self.auto_refresh_stl_preview()
         
     def delete_layer_by_index(self, layer_index):
         """Called when layer delete button is clicked"""
@@ -1297,6 +1387,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self.hidden_layers = {i-1 if i > layer_index else i for i in self.hidden_layers if i != layer_index}
             
             self.viewport.update()
+            # Auto-refresh STL preview if open
+            self.auto_refresh_stl_preview()
         except Exception as e:
             print(f"Error deleting layer: {e}")
 
@@ -1318,7 +1410,14 @@ class MainWindow(QtWidgets.QMainWindow):
         
 
     def on_measurement_finished(self, pixels: float):
-        mm, ok = QtWidgets.QInputDialog.getDouble(self, 'Set Size', 'Enter real length in mm for measured segment:', decimals=3)
+        # Use previous measurement as default value if available
+        default_value = self.last_measurement_mm if self.last_measurement_mm is not None else 10.0
+        mm, ok = QtWidgets.QInputDialog.getDouble(
+            self, 'Set Size', 
+            'Enter real length in mm for measured segment:', 
+            value=default_value,
+            decimals=3
+        )
         if ok and mm > 0:
             pixels_per_mm = pixels / mm
             self.pixels_per_mm = pixels_per_mm
@@ -1351,6 +1450,8 @@ class MainWindow(QtWidgets.QMainWindow):
             # clear contours
             self.viewport.contours = []
             self.viewport.current_contour = []
+            # Auto-refresh STL preview if open (will clear preview since no contours)
+            self.auto_refresh_stl_preview()
 
         src = np.array(quad, dtype=np.float32)
         # compute target width/height from edge lengths (top/bottom and left/right)
@@ -1417,89 +1518,6 @@ class MainWindow(QtWidgets.QMainWindow):
         except Exception:
             pass
 
-    def generate_trimesh_stl(self, contours, pixels_per_mm):
-        """Generate 3D mesh from contours using trimesh"""
-        if not trimesh:
-            raise ImportError("trimesh not available")
-            
-        import numpy as np
-        
-        all_vertices = []
-        all_faces = []
-        face_colors = []  # Store color info for each face
-        vertex_offset = 0
-        
-        layer_height = 0.2  # 0.2mm per layer for precise thin elements
-        
-        for layer_idx, contour in enumerate(contours):
-            # Convert contour points to mm coordinates
-            points_mm = []
-            for pt in contour:
-                x_mm = pt.x() / pixels_per_mm
-                y_mm = pt.y() / pixels_per_mm
-                points_mm.append([x_mm, y_mm])
-                
-            if len(points_mm) < 3:
-                continue
-                
-            # Create bottom and top vertices for this layer
-            z_bottom = layer_idx * layer_height
-            z_top = (layer_idx + 1) * layer_height
-            
-            layer_vertices = []
-            # Bottom vertices
-            for x, y in points_mm:
-                layer_vertices.append([x, y, z_bottom])
-            # Top vertices  
-            for x, y in points_mm:
-                layer_vertices.append([x, y, z_top])
-                
-            n_points = len(points_mm)
-            
-            # Side faces (connect bottom to top)
-            for i in range(n_points):
-                next_i = (i + 1) % n_points
-                
-                # Two triangles per side face
-                # Triangle 1: bottom[i], bottom[next_i], top[i]
-                face1 = [vertex_offset + i, vertex_offset + next_i, vertex_offset + n_points + i]
-                # Triangle 2: bottom[next_i], top[next_i], top[i]  
-                face2 = [vertex_offset + next_i, vertex_offset + n_points + next_i, vertex_offset + n_points + i]
-                
-                all_faces.extend([face1, face2])
-                # Store layer index for each face for coloring
-                face_colors.extend([layer_idx, layer_idx])
-                
-            # Top and bottom faces (triangulate polygon)
-            try:
-                # Simple fan triangulation for now
-                for i in range(1, n_points - 1):
-                    # Bottom face (clockwise)
-                    bottom_face = [vertex_offset, vertex_offset + i + 1, vertex_offset + i]
-                    # Top face (counter-clockwise)
-                    top_face = [vertex_offset + n_points, vertex_offset + n_points + i, vertex_offset + n_points + i + 1]
-                    all_faces.extend([bottom_face, top_face])
-                    # Store layer index for each face for coloring
-                    face_colors.extend([layer_idx, layer_idx])
-            except Exception:
-                pass
-                
-            all_vertices.extend(layer_vertices)
-            vertex_offset += len(layer_vertices)
-            
-        if not all_vertices:
-            raise ValueError("No valid geometry generated")
-            
-        # Create trimesh object
-        mesh = trimesh.Trimesh(vertices=np.array(all_vertices), faces=np.array(all_faces))
-        mesh.remove_degenerate_faces()
-        
-        # Store face colors as mesh metadata for rendering
-        mesh.metadata['face_colors'] = np.array(face_colors)
-        mesh.remove_duplicate_faces()
-        
-        return mesh
-
     def export_stl(self):
         """Export contours as STL file"""
         if not self.viewport.contours:
@@ -1515,7 +1533,7 @@ class MainWindow(QtWidgets.QMainWindow):
             return
             
         try:
-            mesh = self.generate_trimesh_stl(self.viewport.contours, self.pixels_per_mm)
+            mesh = self.generate_trimesh_stl(self.viewport.contours, self.pixels_per_mm, set())
             if mesh:
                 mesh.export(filename)
                 self.status.showMessage(f'STL exported: {filename}')
@@ -1643,8 +1661,11 @@ class STLPreviewWidget(QOpenGLWidget if OPENGL_AVAILABLE else QtWidgets.QWidget)
             
             # Get face colors from mesh metadata
             face_colors = None
+            face_opacity = None
             if hasattr(self.mesh, 'metadata') and 'face_colors' in self.mesh.metadata:
                 face_colors = self.mesh.metadata['face_colors']
+            if hasattr(self.mesh, 'metadata') and 'face_opacity' in self.mesh.metadata:
+                face_opacity = self.mesh.metadata['face_opacity']
             
             # Calculate mesh center and scale for optimal viewing
             center = vertices.mean(axis=0)
@@ -1665,6 +1686,11 @@ class STLPreviewWidget(QOpenGLWidget if OPENGL_AVAILABLE else QtWidgets.QWidget)
             
             # Enable smooth shading
             glShadeModel(GL_SMOOTH)
+            
+            # Enable transparency for layer visibility
+            glEnable(GL_BLEND)
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+            glEnable(GL_DEPTH_TEST)
             
             # Generate distinct colors for each object/layer
             def get_object_color(layer_idx):
@@ -1706,7 +1732,13 @@ class STLPreviewWidget(QOpenGLWidget if OPENGL_AVAILABLE else QtWidgets.QWidget)
                         # Use stored layer index for unique object colors
                         layer_idx = face_colors[face_idx]
                         r, g, b = get_object_color(layer_idx)
-                        glColor3f(r, g, b)
+                        
+                        # Get opacity for this face
+                        alpha = 0.9  # Default opacity
+                        if face_opacity is not None and face_idx < len(face_opacity):
+                            alpha = face_opacity[face_idx]
+                        
+                        glColor4f(r, g, b, alpha)
                     else:
                         # Fallback to Z-based coloring
                         avg_z = (v0[2] + v1[2] + v2[2]) / 3.0
@@ -1719,15 +1751,15 @@ class STLPreviewWidget(QOpenGLWidget if OPENGL_AVAILABLE else QtWidgets.QWidget)
                         else:
                             layer_ratio = 0.5
                         
-                        # Fallback rainbow gradient
+                        # Fallback rainbow gradient with default opacity
                         if layer_ratio < 0.25:
-                            glColor3f(1.0, 0.0, 0.0)  # Red
+                            glColor4f(1.0, 0.0, 0.0, 0.9)  # Red
                         elif layer_ratio < 0.5:
-                            glColor3f(1.0, 1.0, 0.0)  # Yellow
+                            glColor4f(1.0, 1.0, 0.0, 0.9)  # Yellow
                         elif layer_ratio < 0.75:
-                            glColor3f(0.0, 1.0, 0.0)  # Green
+                            glColor4f(0.0, 1.0, 0.0, 0.9)  # Green
                         else:
-                            glColor3f(0.0, 0.0, 1.0)  # Blue
+                            glColor4f(0.0, 0.0, 1.0, 0.9)  # Blue
                     
                     # Calculate face normal using cross product
                     edge1 = v1 - v0
@@ -1952,7 +1984,7 @@ class STLPreviewWindow(QtWidgets.QDialog):
         # Remove status label to give more space to 3D viewport
         # Controls are intuitive: left drag = rotate, mouse wheel = zoom
         
-    def set_contours(self, contours, pixels_per_mm=None):
+    def set_contours(self, contours, pixels_per_mm=None, hidden_layers=None):
         """Generate STL mesh from contours"""
         if not contours or not pixels_per_mm:
             self.info_label.setText("No contours or calibration available")
@@ -1961,7 +1993,7 @@ class STLPreviewWindow(QtWidgets.QDialog):
         try:
             if trimesh:
                 # Generate STL using trimesh
-                mesh = self.generate_trimesh_stl(contours, pixels_per_mm)
+                mesh = self.generate_trimesh_stl(contours, pixels_per_mm, hidden_layers)
                 self.preview_widget.set_mesh(mesh)
                 self.info_label.setText(f"STL generated: {len(contours)} layers, {len(mesh.faces)} faces")
             else:
@@ -1969,18 +2001,26 @@ class STLPreviewWindow(QtWidgets.QDialog):
         except Exception as e:
             self.info_label.setText(f"STL generation failed: {e}")
             
-    def generate_trimesh_stl(self, contours, pixels_per_mm):
+    def generate_trimesh_stl(self, contours, pixels_per_mm, hidden_layers=None):
         """Generate 3D mesh from contours using trimesh"""
         import numpy as np
         
+        if hidden_layers is None:
+            hidden_layers = set()
+        
         all_vertices = []
         all_faces = []
-        face_colors = []  # Store color info for each face
+        face_colors = []  # Store color info for each face 
+        face_opacity = []  # Store opacity info for each face
         vertex_offset = 0
         
         layer_height = 0.2  # 0.2mm per layer for precise thin elements
         
         for layer_idx, contour in enumerate(contours):
+            # Determine opacity based on layer visibility
+            is_hidden = layer_idx in hidden_layers
+            opacity = 0.1 if is_hidden else 0.9
+            
             # Convert contour points to mm coordinates
             points_mm = []
             for pt in contour:
@@ -2018,6 +2058,8 @@ class STLPreviewWindow(QtWidgets.QDialog):
                 all_faces.extend([face1, face2])
                 # Store layer index for each face for coloring
                 face_colors.extend([layer_idx, layer_idx])
+                # Store opacity for each face
+                face_opacity.extend([opacity, opacity])
                 
             # Top and bottom faces (triangulate polygon)
             try:
@@ -2030,6 +2072,8 @@ class STLPreviewWindow(QtWidgets.QDialog):
                     all_faces.extend([bottom_face, top_face])
                     # Store layer index for each face for coloring
                     face_colors.extend([layer_idx, layer_idx])
+                    # Store opacity for each face
+                    face_opacity.extend([opacity, opacity])
             except Exception:
                 pass
                 
@@ -2046,6 +2090,7 @@ class STLPreviewWindow(QtWidgets.QDialog):
         
         # Store face colors as mesh metadata for rendering
         mesh.metadata['face_colors'] = np.array(face_colors)
+        mesh.metadata['face_opacity'] = np.array(face_opacity)
         
         return mesh
         
@@ -2056,7 +2101,8 @@ class STLPreviewWindow(QtWidgets.QDialog):
             if hasattr(main_window, 'viewport') and hasattr(main_window, 'pixels_per_mm'):
                 contours = main_window.viewport.contours
                 pixels_per_mm = main_window.pixels_per_mm
-                self.set_contours(contours, pixels_per_mm)
+                hidden_layers = getattr(main_window, 'hidden_layers', set())
+                self.set_contours(contours, pixels_per_mm, hidden_layers)
         except Exception as e:
             self.info_label.setText(f"Refresh failed: {e}")
             

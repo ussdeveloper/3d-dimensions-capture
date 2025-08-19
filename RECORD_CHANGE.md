@@ -1,5 +1,27 @@
 # Change Record
 
+## 2025-01-19 23:20 UTC - Added Auto-Refresh for STL Preview
+**Description:** Automatic STL preview refresh when contours/layers are modified
+**Files Modified:**
+- `app.py` - Added auto_refresh_stl_preview() method to MainWindow class
+- `app.py` - Enhanced add_layer() to auto-refresh STL preview if window is open
+- `app.py` - Enhanced delete_layer_by_index() to auto-refresh after layer deletion
+- `app.py` - Enhanced layer_visibility_changed() to auto-refresh when hiding/showing layers
+- `app.py` - Enhanced load_image_dialog() and reopen_original() to clear preview when contours cleared
+- `app.py` - Enhanced on_rectify() to refresh preview when contours are cleared during re-rectification
+**Behavior:** STL preview window automatically updates whenever contours are added, deleted, or visibility changed, providing real-time 3D feedback.
+
+## 2025-01-19 23:05 UTC - Enhanced Set Size Measurement Editing
+**Description:** Improved measurement editing workflow when scale is already calibrated
+**Files Modified:**
+- `app.py` - Added _showing_saved_measure and _saved_measure_start/_end state variables  
+- `app.py` - Modified set_active_tool to restore previous measurement line when scale exists
+- `app.py` - Enhanced mousePressEvent to detect clicks on measurement line endpoints
+- `app.py` - Added drag functionality for measurement line start/end points
+- `app.py` - Updated paintEvent to show line in both measuring and saved states
+- `app.py` - Modified on_measurement_finished to use previous value as dialog default
+**Behavior:** When Set Size is activated with existing calibration, previous measurement line appears for editing. Click endpoints to drag, click elsewhere to start new measurement.
+
 ## 2025-01-19 22:50 UTC - Added Load Image Button to Toolbar
 **Description:** Added Load Image button as first item in left toolbar with custom folder icon
 **Files Modified:**
