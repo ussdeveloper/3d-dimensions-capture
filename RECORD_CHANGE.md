@@ -1,5 +1,19 @@
 # Change Record
 
+## 2025-01-19 22:15 UTC - Enhanced STL Preview with Per-Object Colors & Mouse Zoom
+**Description:** Implemented unique colors for each contour/layer object in STL preview and fixed mouse wheel zoom
+**Files Modified:**
+- `app.py` - Enhanced STL mesh generation to store face color metadata for each layer/object
+- `app.py` - Implemented HSV-based color generation using golden ratio for distinct object colors
+- `app.py` - Fixed mouse wheel zoom in STL preview by applying zoom to OpenGL camera distance
+- `app.py` - Updated draw_mesh() to use stored layer indices for consistent per-object coloring
+
+**Key Changes:**
+- Each contour (layer) now has a unique, distinct color in STL preview
+- Mouse wheel zoom works properly in 3D preview (0.1x to 5.0x range)
+- Color system uses HSV color space with golden ratio distribution for optimal color separation
+- Face metadata stores layer index for consistent coloring across mesh regeneration
+
 ## 2025-01-11 21:30 UTC - Loupe & STL Preview Debugging
 **Description:** Fixed loupe behavior in Set Size mode and debugged STL preview rendering issues
 **Files Modified:**

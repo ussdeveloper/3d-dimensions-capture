@@ -1258,6 +1258,7 @@ class MainWindow(QtWidgets.QMainWindow):
         
         all_vertices = []
         all_faces = []
+        face_colors = []  # Store color info for each face
         vertex_offset = 0
         
         layer_height = 0.2  # 0.2mm per layer for precise thin elements
@@ -1298,6 +1299,8 @@ class MainWindow(QtWidgets.QMainWindow):
                 face2 = [vertex_offset + next_i, vertex_offset + n_points + next_i, vertex_offset + n_points + i]
                 
                 all_faces.extend([face1, face2])
+                # Store layer index for each face for coloring
+                face_colors.extend([layer_idx, layer_idx])
                 
             # Top and bottom faces (triangulate polygon)
             try:
@@ -1308,6 +1311,8 @@ class MainWindow(QtWidgets.QMainWindow):
                     # Top face (counter-clockwise)
                     top_face = [vertex_offset + n_points, vertex_offset + n_points + i, vertex_offset + n_points + i + 1]
                     all_faces.extend([bottom_face, top_face])
+                    # Store layer index for each face for coloring
+                    face_colors.extend([layer_idx, layer_idx])
             except Exception:
                 pass
                 
@@ -1320,6 +1325,9 @@ class MainWindow(QtWidgets.QMainWindow):
         # Create trimesh object
         mesh = trimesh.Trimesh(vertices=np.array(all_vertices), faces=np.array(all_faces))
         mesh.remove_degenerate_faces()
+        
+        # Store face colors as mesh metadata for rendering
+        mesh.metadata['face_colors'] = np.array(face_colors)
         mesh.remove_duplicate_faces()
         
         return mesh
@@ -1433,25 +1441,25 @@ class STLPreviewWidget(QOpenGLWidget if OPENGL_AVAILABLE else QtWidgets.QWidget)
         if not OPENGL_AVAILABLE:
             return
             
-        # Clear screen
+        # Clear screen with visible color
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
+        
+        # Reset transformations
         glLoadIdentity()
         
-        # Set up camera
-        camera_distance = 5.0 / max(0.1, self.zoom)
-        glTranslatef(0.0, 0.0, -camera_distance)
-        
-        # Apply rotations
+        # Move camera back and apply zoom and rotations
+        zoom_distance = -5.0 / self.zoom  # Apply zoom by adjusting camera distance
+        glTranslatef(0.0, 0.0, zoom_distance)
         glRotatef(self.rotation_x, 1.0, 0.0, 0.0)
         glRotatef(self.rotation_y, 0.0, 1.0, 0.0)
         
-        # Always draw test cube to verify rendering works
-        self.draw_test_cube()
-        
-        # Draw mesh if available (on top of test cube)
+        # If we have mesh data, draw it with colors for layers
         if self.mesh and hasattr(self.mesh, 'vertices') and hasattr(self.mesh, 'faces'):
-            glTranslatef(2.0, 0.0, 0.0)  # Offset mesh next to test cube
             self.draw_mesh()
+        else:
+            # Draw test cube only when no mesh is available
+            glColor3f(1.0, 1.0, 0.0)  # Bright yellow
+            self.draw_test_cube()
             
     def draw_mesh(self):
         if not OPENGL_AVAILABLE or not self.mesh:
@@ -1464,6 +1472,11 @@ class STLPreviewWidget(QOpenGLWidget if OPENGL_AVAILABLE else QtWidgets.QWidget)
             if len(vertices) == 0 or len(faces) == 0:
                 self.draw_test_cube()
                 return
+            
+            # Get face colors from mesh metadata
+            face_colors = None
+            if hasattr(self.mesh, 'metadata') and 'face_colors' in self.mesh.metadata:
+                face_colors = self.mesh.metadata['face_colors']
             
             # Calculate mesh center and scale for optimal viewing
             center = vertices.mean(axis=0)
@@ -1485,14 +1498,68 @@ class STLPreviewWidget(QOpenGLWidget if OPENGL_AVAILABLE else QtWidgets.QWidget)
             # Enable smooth shading
             glShadeModel(GL_SMOOTH)
             
-            # Draw triangles with proper normals
+            # Generate distinct colors for each object/layer
+            def get_object_color(layer_idx):
+                """Generate a distinct color for each layer/object"""
+                # Use HSV color space for better color distribution
+                import math
+                
+                # Golden ratio for good color distribution
+                golden_ratio = 0.618033988749
+                hue = (layer_idx * golden_ratio) % 1.0
+                
+                # Convert HSV to RGB
+                if hue < 1/6:
+                    r, g, b = 1.0, hue * 6, 0.0
+                elif hue < 2/6:
+                    r, g, b = 2.0 - hue * 6, 1.0, 0.0
+                elif hue < 3/6:
+                    r, g, b = 0.0, 1.0, hue * 6 - 2.0
+                elif hue < 4/6:
+                    r, g, b = 0.0, 4.0 - hue * 6, 1.0
+                elif hue < 5/6:
+                    r, g, b = hue * 6 - 4.0, 0.0, 1.0
+                else:
+                    r, g, b = 1.0, 0.0, 6.0 - hue * 6
+                
+                return (r, g, b)
+            
+            # Draw triangles with different colors for each object
             glBegin(GL_TRIANGLES)
-            for face in faces:
+            for face_idx, face in enumerate(faces):
                 if len(face) >= 3:
                     # Get vertices for this face
                     v0 = scaled_vertices[face[0]]
                     v1 = scaled_vertices[face[1]]
                     v2 = scaled_vertices[face[2]]
+                    
+                    # Determine color for this face
+                    if face_colors is not None and face_idx < len(face_colors):
+                        # Use stored layer index for unique object colors
+                        layer_idx = face_colors[face_idx]
+                        r, g, b = get_object_color(layer_idx)
+                        glColor3f(r, g, b)
+                    else:
+                        # Fallback to Z-based coloring
+                        avg_z = (v0[2] + v1[2] + v2[2]) / 3.0
+                        z_min = scaled_vertices[:, 2].min()
+                        z_max = scaled_vertices[:, 2].max()
+                        z_range = z_max - z_min
+                        
+                        if z_range > 0:
+                            layer_ratio = (avg_z - z_min) / z_range
+                        else:
+                            layer_ratio = 0.5
+                        
+                        # Fallback rainbow gradient
+                        if layer_ratio < 0.25:
+                            glColor3f(1.0, 0.0, 0.0)  # Red
+                        elif layer_ratio < 0.5:
+                            glColor3f(1.0, 1.0, 0.0)  # Yellow
+                        elif layer_ratio < 0.75:
+                            glColor3f(0.0, 1.0, 0.0)  # Green
+                        else:
+                            glColor3f(0.0, 0.0, 1.0)  # Blue
                     
                     # Calculate face normal using cross product
                     edge1 = v1 - v0
@@ -1524,63 +1591,50 @@ class STLPreviewWidget(QOpenGLWidget if OPENGL_AVAILABLE else QtWidgets.QWidget)
             self.draw_test_cube()
     
     def draw_test_cube(self):
-        """Draw a test cube when no mesh is available or as fallback"""
+        """Draw a simple test cube with bright colors"""
         if not OPENGL_AVAILABLE:
             return
             
-        # Set bright color for test cube
-        glColor3f(0.2, 0.8, 1.0)  # Bright cyan
+        # Draw simple wireframe cube first
+        glBegin(GL_LINES)
+        glColor3f(1.0, 1.0, 1.0)  # White lines
         
-        size = 1.5
-        glBegin(GL_QUADS)
+        # Bottom square
+        glVertex3f(-1, -1, -1)
+        glVertex3f(1, -1, -1)
+        glVertex3f(1, -1, -1)
+        glVertex3f(1, -1, 1)
+        glVertex3f(1, -1, 1)
+        glVertex3f(-1, -1, 1)
+        glVertex3f(-1, -1, 1)
+        glVertex3f(-1, -1, -1)
         
-        # Front face
-        glNormal3f(0, 0, 1)
-        glVertex3f(-size, -size, size)
-        glVertex3f(size, -size, size)
-        glVertex3f(size, size, size)
-        glVertex3f(-size, size, size)
+        # Top square
+        glVertex3f(-1, 1, -1)
+        glVertex3f(1, 1, -1)
+        glVertex3f(1, 1, -1)
+        glVertex3f(1, 1, 1)
+        glVertex3f(1, 1, 1)
+        glVertex3f(-1, 1, 1)
+        glVertex3f(-1, 1, 1)
+        glVertex3f(-1, 1, -1)
         
-        # Back face
-        glNormal3f(0, 0, -1)
-        glVertex3f(-size, -size, -size)
-        glVertex3f(-size, size, -size)
-        glVertex3f(size, size, -size)
-        glVertex3f(size, -size, -size)
-        
-        # Top face
-        glNormal3f(0, 1, 0)
-        glVertex3f(-size, size, -size)
-        glVertex3f(-size, size, size)
-        glVertex3f(size, size, size)
-        glVertex3f(size, size, -size)
-        
-        # Bottom face
-        glNormal3f(0, -1, 0)
-        glVertex3f(-size, -size, -size)
-        glVertex3f(size, -size, -size)
-        glVertex3f(size, -size, size)
-        glVertex3f(-size, -size, size)
-        
-        # Right face
-        glNormal3f(1, 0, 0)
-        glVertex3f(size, -size, -size)
-        glVertex3f(size, size, -size)
-        glVertex3f(size, size, size)
-        glVertex3f(size, -size, size)
-        
-        # Left face
-        glNormal3f(-1, 0, 0)
-        glVertex3f(-size, -size, -size)
-        glVertex3f(-size, -size, size)
-        glVertex3f(-size, size, size)
-        glVertex3f(-size, size, -size)
+        # Vertical lines
+        glVertex3f(-1, -1, -1)
+        glVertex3f(-1, 1, -1)
+        glVertex3f(1, -1, -1)
+        glVertex3f(1, 1, -1)
+        glVertex3f(1, -1, 1)
+        glVertex3f(1, 1, 1)
+        glVertex3f(-1, -1, 1)
+        glVertex3f(-1, 1, 1)
         
         glEnd()
         
     def paintEvent(self, event):
         if OPENGL_AVAILABLE:
-            # Use OpenGL rendering
+            # For QOpenGLWidget, don't implement paintEvent - let it use paintGL
+            super().paintEvent(event)
             return
         else:
             # Enhanced fallback rendering for when OpenGL is not available
@@ -1660,10 +1714,21 @@ class STLPreviewWidget(QOpenGLWidget if OPENGL_AVAILABLE else QtWidgets.QWidget)
         self.last_pos = None
         
     def wheelEvent(self, event):
+        # Get wheel delta
         delta = event.angleDelta().y() / 120.0
-        self.zoom *= (1.1 if delta > 0 else 0.9)
+        
+        # Apply zoom factor
+        zoom_factor = 1.1 if delta > 0 else 0.9
+        self.zoom *= zoom_factor
+        
+        # Clamp zoom to reasonable limits
         self.zoom = max(0.1, min(5.0, self.zoom))
+        
+        # Update the display
         self.update()
+        
+        # Accept the event to prevent it from propagating
+        event.accept()
 
 
 class STLPreviewWindow(QtWidgets.QDialog):
@@ -1749,6 +1814,7 @@ class STLPreviewWindow(QtWidgets.QDialog):
         
         all_vertices = []
         all_faces = []
+        face_colors = []  # Store color info for each face
         vertex_offset = 0
         
         layer_height = 0.2  # 0.2mm per layer for precise thin elements
@@ -1789,6 +1855,8 @@ class STLPreviewWindow(QtWidgets.QDialog):
                 face2 = [vertex_offset + next_i, vertex_offset + n_points + next_i, vertex_offset + n_points + i]
                 
                 all_faces.extend([face1, face2])
+                # Store layer index for each face for coloring
+                face_colors.extend([layer_idx, layer_idx])
                 
             # Top and bottom faces (triangulate polygon)
             try:
@@ -1799,6 +1867,8 @@ class STLPreviewWindow(QtWidgets.QDialog):
                     # Top face (counter-clockwise)
                     top_face = [vertex_offset + n_points, vertex_offset + n_points + i, vertex_offset + n_points + i + 1]
                     all_faces.extend([bottom_face, top_face])
+                    # Store layer index for each face for coloring
+                    face_colors.extend([layer_idx, layer_idx])
             except Exception:
                 pass
                 
@@ -1812,6 +1882,9 @@ class STLPreviewWindow(QtWidgets.QDialog):
         mesh = trimesh.Trimesh(vertices=np.array(all_vertices), faces=np.array(all_faces))
         mesh.remove_degenerate_faces()
         mesh.remove_duplicate_faces()
+        
+        # Store face colors as mesh metadata for rendering
+        mesh.metadata['face_colors'] = np.array(face_colors)
         
         return mesh
         
