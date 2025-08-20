@@ -2,6 +2,13 @@
 - Removed manual Refresh button; preview auto-refreshes from main window.
 - Export from preview now uses `get_effective_contours()` so fillets are preserved.
 
+2025-08-21T01:25:00Z ui: integrate rounding into edit mode; remove toolbar action (app.py)
+- Removed dedicated "Round Corners" toolbar action and mode.
+- Green rounding handles (offset dots) now show only while editing polygon/rectangle.
+- Updated paint/mouse logic to hit-test and drag radii exclusively in edit mode.
+- STL preview/export unchanged: continue to use effective (rounded) contours.
+- Cleaned up status label mapping; removed obsolete "Rounded_Corners" string.
+
 2025-08-21T00:42:00Z stl: preview uses rounded (effective) contours (app.py)
 - Pass `get_effective_contours()` when opening STL preview and during auto-refresh.
 - Ensures filleted corners appear in the preview immediately after rounding.
