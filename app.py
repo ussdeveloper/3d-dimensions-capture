@@ -310,7 +310,7 @@ class ViewportWidget(QtWidgets.QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.main_window = parent  # Reference to MainWindow for scale info
+        self.main_window = parent
         self.setMinimumSize(480, 320)
         self._pixmap = None
         self._zoom = 1.0
@@ -324,40 +324,51 @@ class ViewportWidget(QtWidgets.QWidget):
 
         # measuring
         self._measuring = False
-        self._pending_measurement = False  # Waiting for dialog confirmation
+        self._pending_measurement = False
         self._measure_start = None
         self._measure_end = None
         self._last_mouse_pos = None
-        # saved measurement line (for re-editing when scale exists)
         self._saved_measure_start = None
         self._saved_measure_end = None
-        self._dragging_measure_point = None  # 'start' or 'end' when dragging measure points
-        self._showing_saved_measure = False  # True when showing saved line for editing (not actively drawing)
+        self._dragging_measure_point = None
+        self._showing_saved_measure = False
 
         # contours
         self.contours = []
         self.current_contour = []
+        self.corner_radii = []
 
         # contour editing
-        self.editing_contour_index = -1  # Index of contour being edited (-1 = none)
-        self.dragging_vertex_index = -1  # Index of vertex being dragged (-1 = none)
-        self.dragging_contour = False    # True when dragging entire contour
-        self.drag_start_pos = None       # Starting position for contour drag
-        self.contour_edit_handles = []   # List of handle positions for selected contour
-        self.handle_size = 8             # Size of edit handles
-        
-        # Special handles for geometric shapes
-        self.contour_types = []          # Track type of each contour: 'polygon', 'circle', 'ellipse', 'rectangle'
-        self.geometric_centers = []      # Store centers for circles/ellipses
-        self.geometric_radii = []        # Store radii data for circles/ellipses
+        self.editing_contour_index = -1
+        self.dragging_vertex_index = -1
+        self.dragging_side_index = -1  # For rectangle side editing
+        self.dragging_contour = False
+        self.drag_start_pos = None
+        self.contour_edit_handles = []
+        self.handle_size = 8
 
+        # rounded-corner interaction
+        self.hover_corner_index = -1
+        self.dragging_round_corner = False
+        self._rounding_vertex_index = -1
+        self.dragging_corner_radius = False
+        self.drag_contour_index = -1
+        self.drag_corner_index = -1
+        self.drag_start_pos = None
+
+        # geometric shapes meta
+        self.contour_types = []
+        self.geometric_centers = []
+        self.geometric_radii = []
+
+        # tool/mode
         self.active_tool = None
-        self.contour_mode = 'polygon'  # 'polygon', 'circle', 'ellipse', 'rectangle'
-        self.shape_start_point = None  # For geometric shapes
+        self.contour_mode = 'polygon'
+        self.shape_start_point = None
         self.shape_current_point = None
         self._user_zoomed = False
         self.setMouseTracking(True)
-        self.setFocusPolicy(QtCore.Qt.StrongFocus)  # Enable keyboard events
+        self.setFocusPolicy(QtCore.Qt.StrongFocus)
         self._cursor_pos = None
 
     def update_editing_handles(self):
@@ -410,6 +421,16 @@ class ViewportWidget(QtWidgets.QWidget):
             for point in contour:
                 widget_pt = self.image_to_widget(point)
                 self.contour_edit_handles.append(widget_pt)
+            
+            # For rectangles, add midpoint handles for side editing
+            if contour_type == 'rectangle' and len(contour) == 4:
+                for i in range(len(contour)):
+                    p1 = contour[i]
+                    p2 = contour[(i + 1) % len(contour)]
+                    # Calculate midpoint
+                    midpoint = QtCore.QPointF((p1.x() + p2.x()) / 2, (p1.y() + p2.y()) / 2)
+                    widget_pt = self.image_to_widget(midpoint)
+                    self.contour_edit_handles.append(widget_pt)
 
     def set_editing_contour(self, contour_index):
         """Set which contour is being edited"""
@@ -429,9 +450,256 @@ class ViewportWidget(QtWidgets.QWidget):
                 return i
         return -1
 
+    def get_corner_at_pos(self, pos):
+        """Check if mouse position is over any contour corner. Returns (contour_index, corner_index) or (-1, -1)."""
+        # Slightly larger hit area for comfort when rounding mode is active
+        detection_radius = 10 if (self.active_tool == 'add_contour' and getattr(self, 'contour_mode', None) == 'rounded_corners') else 8
+        
+        for contour_idx, contour in enumerate(self.contours):
+            if len(contour) < 3:  # Skip invalid contours
+                continue
+                
+            for corner_idx, corner_pt in enumerate(contour):
+                # In rounded-corners mode, hit-test against the offset green dot to avoid overlap with edit handle
+                if (self.active_tool == 'add_contour' and getattr(self, 'contour_mode', None) == 'rounded_corners'):
+                    widget_pt = self._rounded_corner_handle_widget_pos(contour, corner_idx, offset_px=10)
+                else:
+                    widget_pt = self.image_to_widget(corner_pt)
+                dist = QtCore.QLineF(pos, widget_pt).length()
+                if dist <= detection_radius:
+                    return (contour_idx, corner_idx)
+        
+        return (-1, -1)
+
+    def _rounded_corner_handle_widget_pos(self, contour, idx: int, offset_px: float = 10.0) -> QtCore.QPointF:
+        """Return the widget position for the green rounded-corner handle, offset from the corner along the angle bisector.
+        Falls back to the corner position if direction cannot be determined."""
+        n = len(contour)
+        if n < 3 or idx < 0 or idx >= n:
+            return self.image_to_widget(contour[idx if 0 <= idx < n else 0])
+
+        # Compute bisector direction using widget-space vectors for exact pixel offset
+        p0w = self.image_to_widget(contour[(idx - 1) % n])
+        p1w = self.image_to_widget(contour[idx])
+        p2w = self.image_to_widget(contour[(idx + 1) % n])
+
+        v1 = QtCore.QPointF(p0w.x() - p1w.x(), p0w.y() - p1w.y())
+        v2 = QtCore.QPointF(p2w.x() - p1w.x(), p2w.y() - p1w.y())
+
+        len1 = math.hypot(v1.x(), v1.y())
+        len2 = math.hypot(v2.x(), v2.y())
+        if len1 < 1e-6 or len2 < 1e-6:
+            return p1w
+
+        u1 = QtCore.QPointF(v1.x()/len1, v1.y()/len1)
+        u2 = QtCore.QPointF(v2.x()/len2, v2.y()/len2)
+        bis = QtCore.QPointF(u1.x() + u2.x(), u1.y() + u2.y())
+        bl = math.hypot(bis.x(), bis.y())
+        if bl < 1e-6:
+            # Fallback: use midpoint direction
+            m = QtCore.QPointF((p0w.x() + p2w.x())/2 - p1w.x(), (p0w.y() + p2w.y())/2 - p1w.y())
+            ml = math.hypot(m.x(), m.y())
+            if ml < 1e-6:
+                # Final fallback: fixed rightward offset
+                return QtCore.QPointF(p1w.x() + offset_px, p1w.y())
+            # Outward = away from midpoint direction
+            bis = QtCore.QPointF(-m.x()/ml, -m.y()/ml)
+        else:
+            # Outward = opposite of interior bisector
+            bis = QtCore.QPointF(-bis.x()/bl, -bis.y()/bl)
+
+        return QtCore.QPointF(p1w.x() + bis.x()*offset_px, p1w.y() + bis.y()*offset_px)
+
+    def _ensure_corner_radii(self, contour_index: int):
+        if contour_index < 0 or contour_index >= len(self.contours):
+            return
+        # extend list to match contours length
+        while len(self.corner_radii) < len(self.contours):
+            self.corner_radii.append([])
+        contour = self.contours[contour_index]
+        if (not self.corner_radii[contour_index]) or (len(self.corner_radii[contour_index]) != len(contour)):
+            self.corner_radii[contour_index] = [0.0 for _ in contour]
+
+    def _clamp_corner_radius(self, contour, idx: int, r: float) -> float:
+        n = len(contour)
+        if n < 3:
+            return 0.0
+        p0 = contour[(idx - 1) % n]
+        p1 = contour[idx]
+        p2 = contour[(idx + 1) % n]
+        v1 = QtCore.QPointF(p0.x() - p1.x(), p0.y() - p1.y())
+        v2 = QtCore.QPointF(p2.x() - p1.x(), p2.y() - p1.y())
+        len1 = math.hypot(v1.x(), v1.y())
+        len2 = math.hypot(v2.x(), v2.y())
+        if len1 < 1e-6 or len2 < 1e-6:
+            return 0.0
+        u1 = QtCore.QPointF(v1.x()/len1, v1.y()/len1)
+        u2 = QtCore.QPointF(v2.x()/len2, v2.y()/len2)
+        dot = max(-1.0, min(1.0, u1.x()*u2.x() + u1.y()*u2.y()))
+        alpha = math.acos(dot)
+        if alpha <= 1e-3 or alpha >= math.pi - 1e-3:
+            return 0.0
+        tan_half = math.tan(alpha/2.0)
+        if tan_half <= 1e-6:
+            return 0.0
+        t_max = min(len1, len2) * 0.49
+        r_max = t_max * tan_half
+        return max(0.0, min(r, r_max))
+
+    def _calculate_max_corner_radius(self, contour, idx: int) -> float:
+        """Calculate maximum possible radius for a corner"""
+        n = len(contour)
+        if n < 3:
+            return 0.0
+        p0 = contour[(idx - 1) % n]
+        p1 = contour[idx]
+        p2 = contour[(idx + 1) % n]
+        v1 = QtCore.QPointF(p0.x() - p1.x(), p0.y() - p1.y())
+        v2 = QtCore.QPointF(p2.x() - p1.x(), p2.y() - p1.y())
+        len1 = math.hypot(v1.x(), v1.y())
+        len2 = math.hypot(v2.x(), v2.y())
+        if len1 < 1e-6 or len2 < 1e-6:
+            return 0.0
+        u1 = QtCore.QPointF(v1.x()/len1, v1.y()/len1)
+        u2 = QtCore.QPointF(v2.x()/len2, v2.y()/len2)
+        dot = max(-1.0, min(1.0, u1.x()*u2.x() + u1.y()*u2.y()))
+        alpha = math.acos(dot)
+        if alpha <= 1e-3 or alpha >= math.pi - 1e-3:
+            return 0.0
+        tan_half = math.tan(alpha/2.0)
+        if tan_half <= 1e-6:
+            return 0.0
+        t_max = min(len1, len2) * 0.49
+        r_max = t_max * tan_half
+        return max(0.0, r_max)
+
+    def draw_corner_radius_handles(self, painter):
+        """Draw small dots on all corners when in rounded corners mode"""
+        for contour_idx, contour in enumerate(self.contours):
+            ctype = self.contour_types[contour_idx] if contour_idx < len(self.contour_types) else 'polygon'
+            if ctype in ['polygon', 'rectangle']:
+                for corner_idx, corner_pt in enumerate(contour):
+                    # Offset the green dot 10px along the angle bisector to avoid overlapping with edit handle
+                    widget_pos = self._rounded_corner_handle_widget_pos(contour, corner_idx, offset_px=10)
+                    
+                    # Different colors for different states
+                    if (self.dragging_corner_radius and 
+                        self.drag_contour_index == contour_idx and 
+                        self.drag_corner_index == corner_idx):
+                        # Currently dragging this corner
+                        painter.setBrush(QtGui.QBrush(QtGui.QColor(255, 100, 100)))
+                        painter.setPen(QtGui.QPen(QtGui.QColor(200, 50, 50), 2))
+                        dot_size = 8
+                    elif (contour_idx == self.editing_contour_index and 
+                          corner_idx == self.hover_corner_index):
+                        # Hovering over this corner
+                        painter.setBrush(QtGui.QBrush(QtGui.QColor(255, 200, 100)))
+                        painter.setPen(QtGui.QPen(QtGui.QColor(200, 150, 50), 2))
+                        dot_size = 6
+                    else:
+                        # Normal corner radius handle (green) — increased by 50%
+                        painter.setBrush(QtGui.QBrush(QtGui.QColor(100, 255, 100)))
+                        painter.setPen(QtGui.QPen(QtGui.QColor(50, 200, 50), 2))
+                        dot_size = 7.5
+                    
+                    # Draw small dot near corner (offset along bisector)
+                    painter.drawEllipse(
+                        widget_pos.x() - dot_size/2,
+                        widget_pos.y() - dot_size/2,
+                        dot_size,
+                        dot_size
+                    )
+
+    def _compute_fillet_arc(self, contour, idx: int, r: float):
+        # returns (a_point, b_point, [arc_points]) in image coords or None
+        n = len(contour)
+        if n < 3 or r <= 0:
+            return None
+        p0 = contour[(idx - 1) % n]
+        p1 = contour[idx]
+        p2 = contour[(idx + 1) % n]
+        v1x, v1y = (p0.x() - p1.x(), p0.y() - p1.y())
+        v2x, v2y = (p2.x() - p1.x(), p2.y() - p1.y())
+        len1 = math.hypot(v1x, v1y)
+        len2 = math.hypot(v2x, v2y)
+        if len1 < 1e-6 or len2 < 1e-6:
+            return None
+        u1x, u1y = (v1x/len1, v1y/len1)
+        u2x, u2y = (v2x/len2, v2y/len2)
+        dot = max(-1.0, min(1.0, u1x*u2x + u1y*u2y))
+        alpha = math.acos(dot)
+        if alpha <= 1e-3 or alpha >= math.pi - 1e-3:
+            return None
+        tan_half = math.tan(alpha/2.0)
+        if tan_half <= 1e-6:
+            return None
+        t = r / tan_half
+        if t >= len1 or t >= len2:
+            return None
+        ax, ay = (p1.x() + u1x*t, p1.y() + u1y*t)
+        bx, by = (p1.x() + u2x*t, p1.y() + u2y*t)
+        bisx, bisy = (u1x + u2x, u1y + u2y)
+        bis_len = math.hypot(bisx, bisy)
+        if bis_len < 1e-6:
+            return None
+        bisx, bisy = (bisx/bis_len, bisy/bis_len)
+        d = r / math.sin(alpha/2.0)
+        cx, cy = (p1.x() + bisx*d, p1.y() + bisy*d)
+        ang_a = math.atan2(ay - cy, ax - cx)
+        ang_b = math.atan2(by - cy, bx - cx)
+        # shortest sweep
+        def ang_diff(a, b):
+            d = b - a
+            while d <= -math.pi:
+                d += 2*math.pi
+            while d > math.pi:
+                d -= 2*math.pi
+            return d
+        sweep = ang_diff(ang_a, ang_b)
+        segs = max(6, int(abs(sweep) * max(8, r/4)))
+        pts = []
+        for i in range(segs + 1):
+            tpar = i / segs
+            ang = ang_a + sweep * tpar
+            pts.append(QtCore.QPointF(cx + r*math.cos(ang), cy + r*math.sin(ang)))
+        return (QtCore.QPointF(ax, ay), QtCore.QPointF(bx, by), pts)
+
+    def get_effective_contours(self):
+        """Return contours with rounded corners applied where radii > 0 (for polygons/rectangles)."""
+        result = []
+        for idx, contour in enumerate(self.contours):
+            ctype = self.contour_types[idx] if idx < len(self.contour_types) else 'polygon'
+            if ctype in ['polygon', 'rectangle'] and idx < len(self.corner_radii) and any(r > 0 for r in self.corner_radii[idx]):
+                n = len(contour)
+                radii = self.corner_radii[idx]
+                new_pts = []
+                for vi in range(n):
+                    r = radii[vi] if vi < len(radii) else 0.0
+                    r = self._clamp_corner_radius(contour, vi, r)
+                    arc = self._compute_fillet_arc(contour, vi, r) if r > 0 else None
+                    prev_idx = (vi - 1) % n
+                    if arc:
+                        a_pt, b_pt, arc_pts = arc
+                        # add previous edge end (a_pt) and arc points
+                        new_pts.append(a_pt)
+                        new_pts.extend(arc_pts[1:-1])  # avoid duplicating endpoints
+                        new_pts.append(b_pt)
+                    else:
+                        # keep original vertex
+                        new_pts.append(contour[vi])
+                result.append(new_pts)
+            else:
+                result.append(contour)
+        return result
+
     def widget_to_image_delta(self, delta_widget):
         """Convert a delta (movement) from widget coordinates to image coordinates"""
         return QtCore.QPointF(delta_widget.x() / self._zoom, delta_widget.y() / self._zoom)
+
+    @property
+    def zoom_factor(self) -> float:
+        """Current widget-to-image scale factor (alias for _zoom)."""
+        return max(1e-6, float(self._zoom))
 
     def is_point_in_contour(self, pos):
         """Check if point is inside the currently edited contour (for whole contour dragging)"""
@@ -453,6 +721,7 @@ class ViewportWidget(QtWidgets.QWidget):
         self.editing_contour_index = -1
         self.contour_edit_handles = []
         self.dragging_vertex_index = -1
+        self.dragging_side_index = -1
         self.dragging_contour = False
         self.update()
 
@@ -520,13 +789,14 @@ class ViewportWidget(QtWidgets.QWidget):
             for pt in pts:
                 p.drawEllipse(QtCore.QPointF(pt.x(), pt.y()), self.handle_radius, self.handle_radius)
 
-        # contours with layer highlighting
+        # contours with layer highlighting (use effective geometry with rounded corners)
         if self.contours:
+            effective_contours = self.get_effective_contours()
             pen = QtGui.QPen(QtGui.QColor(220, 80, 80), 2)
             brush = QtGui.QBrush(QtGui.QColor(220, 80, 80, 60))
             p.setPen(pen)
             p.setBrush(brush)
-            for i, c in enumerate(self.contours):
+            for i, c in enumerate(effective_contours):
                 # Check if this layer is hidden
                 try:
                     mw = self.window()
@@ -561,7 +831,7 @@ class ViewportWidget(QtWidgets.QWidget):
                 poly = QtGui.QPolygonF([QtCore.QPointF(pt.x(), pt.y()) for pt in pts])
                 p.drawPolygon(poly)
 
-        # Render edit handles for selected contour (always on top)
+    # Render edit handles for selected contour (always on top)
         if (self.editing_contour_index >= 0 and 
             self.editing_contour_index < len(self.contours) and
             self.contour_edit_handles):
@@ -576,11 +846,18 @@ class ViewportWidget(QtWidgets.QWidget):
             p.setPen(handle_pen)
             
             for i, handle_pos in enumerate(self.contour_edit_handles):
-                # Highlight currently dragged vertex
-                if i == self.dragging_vertex_index:
+                # Highlight currently dragged vertex or side
+                if i == self.dragging_vertex_index or i == self.dragging_side_index + len(self.contours[self.editing_contour_index]):
                     p.setBrush(QtGui.QBrush(QtGui.QColor(255, 200, 0)))  # Gold for active
                 else:
-                    p.setBrush(QtGui.QBrush(QtGui.QColor(80, 160, 255)))  # Blue for normal
+                    # Different colors for vertex vs side handles on rectangles
+                    if contour_type == 'rectangle' and len(self.contours[self.editing_contour_index]) == 4:
+                        if i < 4:  # Vertex handles
+                            p.setBrush(QtGui.QBrush(QtGui.QColor(80, 160, 255)))  # Blue for vertices
+                        else:  # Side handles (midpoints)
+                            p.setBrush(QtGui.QBrush(QtGui.QColor(120, 255, 120)))  # Green for sides
+                    else:
+                        p.setBrush(QtGui.QBrush(QtGui.QColor(80, 160, 255)))  # Blue for normal
                 
                 # Special rendering for geometric shapes
                 if contour_type in ['circle', 'ellipse'] and i == 0:
@@ -596,25 +873,96 @@ class ViewportWidget(QtWidgets.QWidget):
                         handle_pos.x() + crosshair_size, handle_pos.y() - crosshair_size
                     )
                 else:
-                    # Regular handle as circle
-                    handle_rect = QtCore.QRectF(
-                        handle_pos.x() - self.handle_size/2,
-                        handle_pos.y() - self.handle_size/2,
-                        self.handle_size,
-                        self.handle_size
-                    )
-                    p.drawEllipse(handle_rect)
+                    # Different shapes for vertex vs side handles on rectangles
+                    if contour_type == 'rectangle' and len(self.contours[self.editing_contour_index]) == 4 and i >= 4:
+                        # Draw side handles as squares
+                        handle_rect = QtCore.QRectF(
+                            handle_pos.x() - self.handle_size/2,
+                            handle_pos.y() - self.handle_size/2,
+                            self.handle_size,
+                            self.handle_size
+                        )
+                        p.drawRect(handle_rect)
+                    else:
+                        # Regular handle as circle
+                        handle_rect = QtCore.QRectF(
+                            handle_pos.x() - self.handle_size/2,
+                            handle_pos.y() - self.handle_size/2,
+                            self.handle_size,
+                            self.handle_size
+                        )
+                        p.drawEllipse(handle_rect)
+            
+            # Draw corner radius handles if in rounded corners mode
+            if (self.active_tool == 'add_contour' and hasattr(self, 'contour_mode') and 
+                self.contour_mode == 'rounded_corners'):
+                self.draw_corner_radius_handles(p)
+
+                # If dragging a corner radius, draw the live arc preview for that corner
+                if self.dragging_corner_radius and self.drag_contour_index >= 0 and self.drag_corner_index >= 0:
+                    ci = self.drag_contour_index
+                    vi = self.drag_corner_index
+                    if ci < len(self.contours):
+                        contour = self.contours[ci]
+                        self._ensure_corner_radii(ci)
+                        r = 0.0
+                        if ci < len(self.corner_radii) and vi < len(self.corner_radii[ci]):
+                            r = self.corner_radii[ci][vi]
+                        r = self._clamp_corner_radius(contour, vi, r)
+                        arc = self._compute_fillet_arc(contour, vi, r)
+                        if arc:
+                            a_pt, b_pt, arc_pts = arc
+                            pen = QtGui.QPen(QtGui.QColor(0, 255, 200), 2, QtCore.Qt.DashLine)
+                            p.setPen(pen)
+                            p.setBrush(QtCore.Qt.NoBrush)
+                            wpts = [self.image_to_widget(pt) for pt in arc_pts]
+                            if wpts:
+                                path = QtGui.QPainterPath()
+                                path.moveTo(wpts[0])
+                                for pt in wpts[1:]:
+                                    path.lineTo(pt)
+                                p.drawPath(path)
             
             # Draw the selected contour on top again to ensure visibility
             if (self.editing_contour_index < len(self.contours)):
-                selected_contour = self.contours[self.editing_contour_index]
+                selected_effective = self.get_effective_contours()[self.editing_contour_index]
                 pen = QtGui.QPen(QtGui.QColor(80, 160, 255), 4)  # Thicker blue outline
                 brush = QtGui.QBrush(QtGui.QColor(80, 160, 255, 40))  # Semi-transparent fill
                 p.setPen(pen)
                 p.setBrush(brush)
-                pts = [self.image_to_widget(q) for q in selected_contour]
+                pts = [self.image_to_widget(q) for q in selected_effective]
                 poly = QtGui.QPolygonF([QtCore.QPointF(pt.x(), pt.y()) for pt in pts])
                 p.drawPolygon(poly)
+
+        # If nothing selected, still draw corner dots in rounded mode to enable hover highlight/drag
+        if (self.active_tool == 'add_contour' and hasattr(self, 'contour_mode') and 
+            self.contour_mode == 'rounded_corners' and (self.editing_contour_index < 0 or not self.contour_edit_handles)):
+            self.draw_corner_radius_handles(p)
+
+            # Ghost rounded-corner preview on hover for polygons/rectangles
+            if self.editing_contour_index >= 0 and self.hover_corner_index >= 0:
+                ctype = self.contour_types[self.editing_contour_index] if self.editing_contour_index < len(self.contour_types) else 'polygon'
+                if ctype in ['polygon', 'rectangle']:
+                    self._ensure_corner_radii(self.editing_contour_index)
+                    contour = self.contours[self.editing_contour_index]
+                    # default preview if zero
+                    r = self.corner_radii[self.editing_contour_index][self.hover_corner_index] if (self.editing_contour_index < len(self.corner_radii) and len(self.corner_radii[self.editing_contour_index])>self.hover_corner_index) else 0.0
+                    if r <= 0:
+                        r = 10.0
+                    r = self._clamp_corner_radius(contour, self.hover_corner_index, r)
+                    arc = self._compute_fillet_arc(contour, self.hover_corner_index, r)
+                    if arc:
+                        a_pt, b_pt, arc_pts = arc
+                        pen = QtGui.QPen(QtGui.QColor(0, 255, 200), 2, QtCore.Qt.DashLine)
+                        p.setPen(pen)
+                        p.setBrush(QtCore.Qt.NoBrush)
+                        wpts = [self.image_to_widget(pt) for pt in arc_pts]
+                        if wpts:
+                            path = QtGui.QPainterPath()
+                            path.moveTo(wpts[0])
+                            for pt in wpts[1:]:
+                                path.lineTo(pt)
+                            p.drawPath(path)
 
         # in-progress contour
         if self.current_contour:
@@ -959,12 +1307,62 @@ class ViewportWidget(QtWidgets.QWidget):
             return
 
         if event.button() == QtCore.Qt.LeftButton:
+            # Priority: Rounded corners green-dot drag on single click
+            if self.active_tool == 'add_contour' and hasattr(self, 'contour_mode') and self.contour_mode == 'rounded_corners':
+                contour_index, corner_index = self.get_corner_at_pos(event.pos())
+                if contour_index >= 0 and corner_index >= 0:
+                    self.dragging_corner_radius = True
+                    self.drag_contour_index = contour_index
+                    self.drag_corner_index = corner_index
+                    self.drag_start_pos = event.pos()
+
+                    self.editing_contour_index = contour_index
+                    self.hover_corner_index = corner_index
+
+                    self._ensure_corner_radii(contour_index)
+                    contour = self.contours[contour_index]
+                    corner_pt = contour[corner_index]
+                    corner_widget = self.image_to_widget(corner_pt)
+                    initial_dist = QtCore.QLineF(corner_widget, event.pos()).length()
+                    image_distance = initial_dist / max(1e-6, self.zoom_factor)
+                    initial_r = self._clamp_corner_radius(contour, corner_index, max(0.0, image_distance))
+                    if corner_index < len(self.corner_radii[contour_index]):
+                        self.corner_radii[contour_index][corner_index] = initial_r
+
+                    self.update_editing_handles()
+                    self.update()
+                    return
             # Handle contour editing mode
             if self.editing_contour_index >= 0:
                 # Check if clicking on a vertex handle
                 handle_index = self.get_handle_at_pos(event.pos())
                 if handle_index >= 0:
-                    self.dragging_vertex_index = handle_index
+                    contour = self.contours[self.editing_contour_index]
+                    ctype = self.contour_types[self.editing_contour_index] if self.editing_contour_index < len(self.contour_types) else 'polygon'
+                    
+                    # For rectangles, distinguish between vertex handles (0-3) and midpoint handles (4-7)
+                    if ctype == 'rectangle' and len(contour) == 4:
+                        if handle_index < 4:
+                            # Vertex handle - normal vertex dragging
+                            self.dragging_vertex_index = handle_index
+                        else:
+                            # Midpoint handle - side editing mode
+                            self.dragging_side_index = handle_index - 4  # Side index 0-3
+                            self.dragging_vertex_index = -1  # Not dragging a vertex
+                    else:
+                        # Regular polygon or other shape
+                        self.dragging_vertex_index = handle_index
+                    
+                    # Ctrl + click on a polygon/rectangle vertex to start rounding drag
+                    if (event.button() == QtCore.Qt.LeftButton and 
+                        (event.modifiers() & QtCore.Qt.ControlModifier) and 
+                        ctype in ['polygon', 'rectangle'] and
+                        handle_index < len(contour)):  # Only for vertex handles, not midpoints
+                        self.dragging_round_corner = True
+                        self._rounding_vertex_index = handle_index
+                        self._ensure_corner_radii(self.editing_contour_index)
+                        if self.main_window:
+                            self.main_window.update_corner_label_visible(True)
                     self.update()
                     return
                 
@@ -979,6 +1377,37 @@ class ViewportWidget(QtWidgets.QWidget):
                 self.clear_editing_contour()
                 self.update()
                 return
+
+            # Handle rounded corners mode
+            if self.active_tool == 'add_contour' and hasattr(self, 'contour_mode') and self.contour_mode == 'rounded_corners':
+                # Find which contour and corner is being clicked
+                contour_index, corner_index = self.get_corner_at_pos(event.pos())
+                if contour_index >= 0 and corner_index >= 0:
+                    # Start dragging corner radius
+                    self.dragging_corner_radius = True
+                    self.drag_contour_index = contour_index
+                    self.drag_corner_index = corner_index
+                    self.drag_start_pos = event.pos()
+
+                    # Mark this contour as selected for handle/dot rendering
+                    self.editing_contour_index = contour_index
+                    self.hover_corner_index = corner_index
+
+                    # Ensure corner radii array exists and set initial radius based on click distance
+                    self._ensure_corner_radii(contour_index)
+                    contour = self.contours[contour_index]
+                    corner_pt = contour[corner_index]
+                    corner_widget = self.image_to_widget(corner_pt)
+                    initial_dist = QtCore.QLineF(corner_widget, event.pos()).length()
+                    image_distance = initial_dist / max(1e-6, self.zoom_factor)
+                    initial_r = self._clamp_corner_radius(contour, corner_index, max(0.0, image_distance))
+                    if corner_index < len(self.corner_radii[contour_index]):
+                        self.corner_radii[contour_index][corner_index] = initial_r
+
+                    # Force handle refresh for visual feedback
+                    self.update_editing_handles()
+                    self.update()
+                    return
 
             if self.active_tool == 'quad' and self.quad:
                 for i, q in enumerate(self.quad):
@@ -1189,6 +1618,43 @@ class ViewportWidget(QtWidgets.QWidget):
 
         # Handle contour editing
         if event.buttons() & QtCore.Qt.LeftButton:
+            # Handle dragging corner radius
+            if self.dragging_corner_radius:
+                if (self.drag_contour_index >= 0 and self.drag_corner_index >= 0 and 
+                    self.drag_start_pos is not None):
+                    
+                    # Calculate radius based on distance from corner to current mouse position
+                    contour = self.contours[self.drag_contour_index]
+                    corner_pos = contour[self.drag_corner_index]
+                    corner_widget = self.image_to_widget(corner_pos)
+                    
+                    # Calculate distance from corner to current mouse position
+                    distance = QtCore.QLineF(corner_widget, event.pos()).length()
+                    
+                    # Convert widget distance to image distance
+                    zoom = self.zoom_factor
+                    image_distance = distance / zoom
+                    
+                    # Calculate radius (distance represents the desired radius)
+                    radius = max(0.0, image_distance)
+                    radius = self._clamp_corner_radius(contour, self.drag_corner_index, radius)
+                    
+                    # Apply radius in real-time
+                    self._ensure_corner_radii(self.drag_contour_index)
+                    self.corner_radii[self.drag_contour_index][self.drag_corner_index] = radius
+                    
+                    # Update status display
+                    if self.main_window:
+                        if self.main_window.pixels_per_mm:
+                            mm = radius / float(self.main_window.pixels_per_mm)
+                            self.main_window.update_corner_label(f"Corner r: {mm:.2f} mm")
+                        else:
+                            self.main_window.update_corner_label(f"Corner r: {radius:.1f} px")
+                        self.main_window.update_corner_label_visible(radius > 0)
+                    
+                    self.update()
+                    return
+            
             # Dragging a vertex
             if self.dragging_vertex_index >= 0:
                 if (self.editing_contour_index >= 0 and 
@@ -1289,6 +1755,52 @@ class ViewportWidget(QtWidgets.QWidget):
                     self.update()
                 return
             
+            # Dragging a rectangle side
+            if self.dragging_side_index >= 0:
+                if (self.editing_contour_index >= 0 and 
+                    self.editing_contour_index < len(self.contours)):
+                    
+                    contour_type = self.contour_types[self.editing_contour_index] if self.editing_contour_index < len(self.contour_types) else 'polygon'
+                    
+                    if contour_type == 'rectangle' and len(self.contours[self.editing_contour_index]) == 4:
+                        img_pt = self.widget_to_image(event.pos())
+                        contour = self.contours[self.editing_contour_index]
+                        side_idx = self.dragging_side_index
+                        
+                        # Get the two vertices of the side being dragged
+                        v1_idx = side_idx
+                        v2_idx = (side_idx + 1) % 4
+                        v1 = contour[v1_idx]
+                        v2 = contour[v2_idx]
+                        
+                        # Calculate the side vector and its perpendicular
+                        side_vec = QtCore.QPointF(v2.x() - v1.x(), v2.y() - v1.y())
+                        side_len = math.hypot(side_vec.x(), side_vec.y())
+                        if side_len > 1e-6:
+                            # Normalized side vector
+                            side_unit = QtCore.QPointF(side_vec.x() / side_len, side_vec.y() / side_len)
+                            # Perpendicular vector (normal to the side)
+                            perp = QtCore.QPointF(-side_unit.y(), side_unit.x())
+                            
+                            # Calculate how far to move the side
+                            midpoint = QtCore.QPointF((v1.x() + v2.x()) / 2, (v1.y() + v2.y()) / 2)
+                            to_mouse = QtCore.QPointF(img_pt.x() - midpoint.x(), img_pt.y() - midpoint.y())
+                            move_dist = to_mouse.x() * perp.x() + to_mouse.y() * perp.y()
+                            
+                            # Move the two vertices of this side
+                            new_v1 = QtCore.QPointF(v1.x() + move_dist * perp.x(), v1.y() + move_dist * perp.y())
+                            new_v2 = QtCore.QPointF(v2.x() + move_dist * perp.x(), v2.y() + move_dist * perp.y())
+                            contour[v1_idx] = new_v1
+                            contour[v2_idx] = new_v2
+                            
+                            # Schedule STL preview refresh (side move)
+                            if self.main_window:
+                                self.main_window.schedule_auto_refresh_stl_preview()
+                    
+                    self.update_editing_handles()
+                    self.update()
+                return
+            
             # Dragging entire contour
             if self.dragging_contour and self.drag_start_pos:
                 delta = event.pos() - self.drag_start_pos
@@ -1357,10 +1869,68 @@ class ViewportWidget(QtWidgets.QWidget):
                 self.shape_current_point = QtCore.QPointF(img_pt.x(), img_pt.y())
                 self.update()
                 return
-            else:
-                # Always update in drawing mode for loupe responsiveness
+            elif getattr(self, 'contour_mode', None) != 'rounded_corners':
+                # For non-rounded modes, update and return; rounded mode falls through for hover/drag handling
                 self.update()
                 return
+
+        # Rounded-corner hover detection on selected contour
+        self.hover_corner_index = -1
+        
+        # Hover detection for rounded corners mode
+        if self.active_tool == 'add_contour' and hasattr(self, 'contour_mode') and self.contour_mode == 'rounded_corners':
+            contour_index, corner_index = self.get_corner_at_pos(event.pos())
+            if contour_index >= 0 and corner_index >= 0:
+                self.hover_corner_index = corner_index
+                # Set editing contour for ghost preview rendering
+                self.editing_contour_index = contour_index
+                self.update_editing_handles()
+                self.update()
+            else:
+                self.editing_contour_index = -1
+                self.update()
+        elif self.editing_contour_index >= 0 and self.editing_contour_index < len(self.contours):
+            ctype = self.contour_types[self.editing_contour_index] if self.editing_contour_index < len(self.contour_types) else 'polygon'
+            if ctype in ['polygon', 'rectangle']:
+                self.update_editing_handles()
+                self.hover_corner_index = self.get_handle_at_pos(event.pos())
+
+        # Update radius while dragging rounded corner (Ctrl-drag)
+        if self.dragging_round_corner and self._rounding_vertex_index >= 0 and self.editing_contour_index >= 0:
+            ci = self.editing_contour_index
+            vi = self._rounding_vertex_index
+            contour = self.contours[ci]
+            n = len(contour)
+            if n >= 3:
+                p0 = contour[(vi - 1) % n]; p1 = contour[vi]; p2 = contour[(vi + 1) % n]
+                v1 = QtCore.QPointF(p0.x() - p1.x(), p0.y() - p1.y())
+                v2 = QtCore.QPointF(p2.x() - p1.x(), p2.y() - p1.y())
+                len1 = math.hypot(v1.x(), v1.y()); len2 = math.hypot(v2.x(), v2.y())
+                if len1 > 1e-6 and len2 > 1e-6:
+                    u1 = QtCore.QPointF(v1.x()/len1, v1.y()/len1)
+                    u2 = QtCore.QPointF(v2.x()/len2, v2.y()/len2)
+                    dot = max(-1.0, min(1.0, u1.x()*u2.x() + u1.y()*u2.y()))
+                    alpha = math.acos(dot)
+                    if 1e-3 < alpha < math.pi - 1e-3:
+                        bis = QtCore.QPointF(u1.x()+u2.x(), u1.y()+u2.y())
+                        bl = math.hypot(bis.x(), bis.y())
+                        if bl > 1e-6:
+                            bis = QtCore.QPointF(bis.x()/bl, bis.y()/bl)
+                            img_pos = self.widget_to_image(event.pos())
+                            mvec = QtCore.QPointF(img_pos.x() - p1.x(), img_pos.y() - p1.y())
+                            proj = mvec.x()*bis.x() + mvec.y()*bis.y()
+                            r = max(0.0, proj * math.sin(alpha/2.0))
+                            r = self._clamp_corner_radius(contour, vi, r)
+                            self._ensure_corner_radii(ci)
+                            self.corner_radii[ci][vi] = r
+                            self.update()
+                            if self.main_window:
+                                if self.main_window.pixels_per_mm:
+                                    mm = r / float(self.main_window.pixels_per_mm)
+                                    self.main_window.update_corner_label(f"Corner r: {mm:.2f} mm")
+                                else:
+                                    self.main_window.update_corner_label(f"Corner r: {r:.1f} px")
+                                self.main_window.schedule_auto_refresh_stl_preview(150)
 
         # Update status bar mode label during mouse movement
         if self.main_window:
@@ -1402,8 +1972,33 @@ class ViewportWidget(QtWidgets.QWidget):
 
         # Handle contour editing release
         if event.button() == QtCore.Qt.LeftButton:
+            if self.dragging_corner_radius:
+                # Finish dragging corner radius
+                final_radius = 0.0
+                if (self.drag_contour_index >= 0 and self.drag_corner_index >= 0 and
+                    self.drag_contour_index < len(self.corner_radii) and
+                    self.drag_corner_index < len(self.corner_radii[self.drag_contour_index])):
+                    final_radius = self.corner_radii[self.drag_contour_index][self.drag_corner_index]
+                
+                # Trigger STL refresh
+                if self.main_window:
+                    self.main_window.schedule_auto_refresh_stl_preview(150)
+                
+                # Reset drag state
+                self.dragging_corner_radius = False
+                self.drag_contour_index = -1
+                self.drag_corner_index = -1
+                self.drag_start_pos = None
+                self.update()
+                return
+            
             if self.dragging_vertex_index >= 0:
                 self.dragging_vertex_index = -1
+                self.update()
+                return
+            
+            if self.dragging_side_index >= 0:
+                self.dragging_side_index = -1
                 self.update()
                 return
             
@@ -1421,6 +2016,13 @@ class ViewportWidget(QtWidgets.QWidget):
             self.dragging_handle = None
             self.update()  # Force repaint to hide loupe
             return
+
+        # End rounded-corner drag state and hide label
+        if event.button() == QtCore.Qt.LeftButton and self.dragging_round_corner:
+            self.dragging_round_corner = False
+            self._rounding_vertex_index = -1
+            if self.main_window:
+                self.main_window.update_corner_label_visible(False)
 
         if self._dragging_measure_point is not None and event.button() == QtCore.Qt.LeftButton:
             self._dragging_measure_point = None
@@ -1596,7 +2198,13 @@ class ViewportWidget(QtWidgets.QWidget):
         return QtCore.QPointF(ipt.x() * self._zoom + self._offset.x(), ipt.y() * self._zoom + self._offset.y())
 
     def set_contour_mode(self, mode: str):
-        """Set the contour drawing mode: 'polygon', 'circle', 'ellipse', 'rectangle'"""
+        """Set the contour drawing mode: 'polygon', 'circle', 'ellipse', 'rectangle', 'rounded_corners'"""
+        # Special check for rounded corners mode
+        if mode == 'rounded_corners' and len(self.contours) == 0:
+            if self.main_window:
+                QtWidgets.QMessageBox.information(self.main_window, 'Round Corners', 'No contours to edit. Draw some contours first.')
+            return False
+            
         # Exit any current contour editing when switching modes
         if self.editing_contour_index >= 0:
             self.clear_editing_contour()
@@ -1607,6 +2215,7 @@ class ViewportWidget(QtWidgets.QWidget):
         self.shape_start_point = None
         self.shape_current_point = None
         self.update()
+        return True
         
         # Update mode label
         if hasattr(self, 'main_window') and self.main_window:
@@ -1910,6 +2519,19 @@ class MainWindow(QtWidgets.QMainWindow):
                 rect_margin = margin + 2  # Smaller margin
                 p.drawRect(rect_margin, rect_margin, inner_size - 4, inner_size - 4)
                 
+            elif symbol == 'rounded':
+                # Rounded corners tool - rectangle with rounded corners
+                pen.setWidth(1)  # Thinner line
+                p.setPen(pen)
+                rect_margin = margin + 2  # Smaller margin
+                corner_radius = 3  # Small corner radius
+                rect_size = inner_size - 4
+                
+                # Draw rounded rectangle using arcs and lines
+                path = QtGui.QPainterPath()
+                path.addRoundedRect(rect_margin, rect_margin, rect_size, rect_size, corner_radius, corner_radius)
+                p.drawPath(path)
+                
             p.end()
             return QtGui.QIcon(pix)
 
@@ -1929,6 +2551,7 @@ class MainWindow(QtWidgets.QMainWindow):
         icon_circle = make_blender_style_icon('circle', '#4CAF50')   # Green - circle
         icon_ellipse = make_blender_style_icon('ellipse', '#388E3C') # Dark green - ellipse
         icon_rect = make_blender_style_icon('rectangle', '#2E7D32')  # Dark green - rectangle
+        icon_rounded = make_blender_style_icon('rounded', '#1B5E20') # Very dark green - rounded corners
 
         # actions with text-only tooltips
         self.action_load = QtGui.QAction(icon_load, 'Load', self)
@@ -1967,6 +2590,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.action_add_rect.setCheckable(True)
         self.action_add_rect.setEnabled(False)
 
+        self.action_rounded_corners = QtGui.QAction(icon_rounded, 'Round Corners', self)
+        self.action_rounded_corners.setToolTip('Add rounded corners to contours')
+        self.action_rounded_corners.setCheckable(True)
+        self.action_rounded_corners.setEnabled(False)
+
         mode_group = QtGui.QActionGroup(self)
         mode_group.setExclusive(True)
         mode_group.addAction(self.action_quad)
@@ -1975,6 +2603,7 @@ class MainWindow(QtWidgets.QMainWindow):
         mode_group.addAction(self.action_add_circle)
         mode_group.addAction(self.action_add_ellipse)
         mode_group.addAction(self.action_add_rect)
+        mode_group.addAction(self.action_rounded_corners)
 
         # Connect actions to contour mode switching
         self.action_quad.toggled.connect(lambda checked: self.viewport.set_active_tool('quad' if checked else None))
@@ -1982,8 +2611,18 @@ class MainWindow(QtWidgets.QMainWindow):
         
         def set_contour_mode(mode, checked):
             if checked:
-                self.viewport.set_active_tool('add_contour')
-                self.viewport.set_contour_mode(mode)
+                # Special handling for rounded corners mode
+                if mode == 'rounded_corners':
+                    if self.viewport.set_contour_mode(mode):
+                        self.viewport.set_active_tool('add_contour')
+                    else:
+                        # If validation failed, uncheck the button
+                        if mode == 'rounded_corners':
+                            self.action_rounded_corners.setChecked(False)
+                        return
+                else:
+                    self.viewport.set_active_tool('add_contour')
+                    self.viewport.set_contour_mode(mode)
             else:
                 self.viewport.set_active_tool(None)
         
@@ -1991,6 +2630,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.action_add_circle.toggled.connect(lambda checked: set_contour_mode('circle', checked))
         self.action_add_ellipse.toggled.connect(lambda checked: set_contour_mode('ellipse', checked))
         self.action_add_rect.toggled.connect(lambda checked: set_contour_mode('rectangle', checked))
+        self.action_rounded_corners.toggled.connect(lambda checked: set_contour_mode('rounded_corners', checked))
 
         left_toolbar.addAction(self.action_load)
         left_toolbar.addSeparator()  # Visual separator after file operations
@@ -2002,6 +2642,7 @@ class MainWindow(QtWidgets.QMainWindow):
         left_toolbar.addAction(self.action_add_circle)
         left_toolbar.addAction(self.action_add_ellipse)
         left_toolbar.addAction(self.action_add_rect)
+        left_toolbar.addAction(self.action_rounded_corners)
 
         # keyboard shortcuts
         self.action_load.setShortcut('Ctrl+O')
@@ -2012,6 +2653,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.action_add_circle.setShortcut('5')
         self.action_add_ellipse.setShortcut('6')
         self.action_add_rect.setShortcut('7')
+        self.action_rounded_corners.setShortcut('8')
 
         # right dock: layers with enhanced controls
         self.layers_panel = LayersPanel(self)
@@ -2062,6 +2704,15 @@ class MainWindow(QtWidgets.QMainWindow):
         self.mode_label.setMinimumWidth(120)
         self.mode_label.setStyleSheet("QLabel { color: #888; font-weight: bold; }")
         self.status.addPermanentWidget(self.mode_label)
+        
+        # Corner radius label (initially hidden)
+        self.corner_label = QtWidgets.QLabel()
+        self.corner_label.setAlignment(QtCore.Qt.AlignCenter)
+        self.corner_label.setMinimumWidth(100)
+        self.corner_label.setStyleSheet("QLabel { color: #FF5722; font-weight: bold; background: rgba(255, 87, 34, 0.1); padding: 2px; border-radius: 3px; }")
+        self.corner_label.setVisible(False)
+        self.status.addPermanentWidget(self.corner_label)
+        
         self.update_mode_label()
 
         # connect signals
@@ -2084,23 +2735,48 @@ class MainWindow(QtWidgets.QMainWindow):
             
         if self.viewport.is_in_shape_editing_mode():
             shape_name = self.viewport.contour_mode.title()
+            if shape_name == 'Rounded_Corners':
+                shape_name = 'Round Corners'
             self.mode_label.setText(f"📝 Editing {shape_name}")
             self.mode_label.setStyleSheet("QLabel { color: #4CAF50; font-weight: bold; }")
         elif self.viewport._measuring or self.viewport._pending_measurement or self.viewport._dragging_measure_point is not None:
             self.mode_label.setText("📐 Edit Measure")
             self.mode_label.setStyleSheet("QLabel { color: #E91E63; font-weight: bold; }")
         elif self.viewport.is_in_drawing_mode():
-            self.mode_label.setText("✏️ Drawing Mode")
-            self.mode_label.setStyleSheet("QLabel { color: #2196F3; font-weight: bold; }")
+            if hasattr(self.viewport, 'contour_mode') and self.viewport.contour_mode == 'rounded_corners':
+                self.mode_label.setText("🔄 Round Corners")
+                self.mode_label.setStyleSheet("QLabel { color: #1B5E20; font-weight: bold; }")
+            else:
+                self.mode_label.setText("✏️ Drawing Mode")
+                self.mode_label.setStyleSheet("QLabel { color: #2196F3; font-weight: bold; }")
         elif self.viewport.active_tool == 'set_size':
-            self.mode_label.setText("📏 Set Measure")
+            self.mode_label.setText("� Set Measure")
             self.mode_label.setStyleSheet("QLabel { color: #FF9800; font-weight: bold; }")
         elif self.viewport.active_tool == 'quad':
-            self.mode_label.setText("📐 Rectify")
+            self.mode_label.setText("� Rectify")
             self.mode_label.setStyleSheet("QLabel { color: #9C27B0; font-weight: bold; }")
         else:
             self.mode_label.setText("🖱️ View Mode")
             self.mode_label.setStyleSheet("QLabel { color: #888; font-weight: bold; }")
+
+    def update_corner_label(self, text: str):
+        """Update corner radius label text"""
+        if hasattr(self, 'corner_label'):
+            self.corner_label.setText(text)
+
+    def update_corner_label_visible(self, visible: bool):
+        """Show/hide corner radius label"""
+        if not hasattr(self, 'corner_label'):
+            # Create corner label if it doesn't exist
+            self.corner_label = QtWidgets.QLabel()
+            self.corner_label.setAlignment(QtCore.Qt.AlignCenter)
+            self.corner_label.setMinimumWidth(100)
+            self.corner_label.setStyleSheet("QLabel { color: #FF5722; font-weight: bold; background: rgba(255, 87, 34, 0.1); padding: 2px; border-radius: 3px; }")
+            self.status.addPermanentWidget(self.corner_label)
+        
+        self.corner_label.setVisible(visible)
+        if not visible:
+            self.corner_label.setText("")
 
     def _enable_contour_actions(self, enabled: bool):
         """Enable or disable all contour drawing actions"""
@@ -2108,6 +2784,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.action_add_circle.setEnabled(enabled)
         self.action_add_ellipse.setEnabled(enabled)
         self.action_add_rect.setEnabled(enabled)
+        # Rounded corners should be enabled like other tools, validation happens when clicked
+        self.action_rounded_corners.setEnabled(enabled)
 
     def load_image_dialog(self):
         path, _ = QtWidgets.QFileDialog.getOpenFileName(self, 'Open image', '', 'Images (*.png *.jpg *.jpeg *.bmp)')
@@ -2167,8 +2845,9 @@ class MainWindow(QtWidgets.QMainWindow):
         # Create or show existing preview window
         if not hasattr(self, 'stl_preview_window') or self.stl_preview_window is None:
             self.stl_preview_window = STLPreviewWindow(self)
-            
-        self.stl_preview_window.set_contours(self.viewport.contours, self.pixels_per_mm, self.hidden_layers)
+        # Use effective contours (with rounded corners) when opening preview
+        effective_contours = self.viewport.get_effective_contours()
+        self.stl_preview_window.set_contours(effective_contours, self.pixels_per_mm, self.hidden_layers)
         self.stl_preview_window.show()
         self.stl_preview_window.raise_()
         self.stl_preview_window.activateWindow()
@@ -2257,7 +2936,9 @@ class MainWindow(QtWidgets.QMainWindow):
             self.stl_preview_window.isVisible() and
             self.pixels_per_mm is not None):
             try:
-                self.stl_preview_window.set_contours(self.viewport.contours, self.pixels_per_mm, self.hidden_layers)
+                # Use effective contours (with rounded corners) for preview
+                effective_contours = self.viewport.get_effective_contours()
+                self.stl_preview_window.set_contours(effective_contours, self.pixels_per_mm, self.hidden_layers)
             except Exception as e:
                 print(f"Auto-refresh STL preview failed: {e}")
 
@@ -2286,6 +2967,16 @@ class MainWindow(QtWidgets.QMainWindow):
                 
             # Remove from layers panel
             self.layers_panel.remove_layer(layer_index)
+            
+            # Update indices of remaining contours
+            for i in range(layer_index, len(self.viewport.contours)):
+                contour = self.viewport.contours[i]
+                # Update contour index in LayerItemWidget
+                if i < len(self.layers_panel.layer_widgets):
+                    widget = self.layers_panel.layer_widgets[i]
+                    widget.layer_index = i
+                    # Update layer name to reflect new index
+                    widget.name_label.setText(f'Contour {i}')
             
             # Update hidden layers set after deletion
             self.hidden_layers = {i-1 if i > layer_index else i for i in self.hidden_layers if i != layer_index}
@@ -2353,20 +3044,16 @@ class MainWindow(QtWidgets.QMainWindow):
         if cv2 is None or np is None:
             QtWidgets.QMessageBox.warning(self, 'Rectify', 'OpenCV is not available')
             return
+        
         quad = self.viewport.get_quad()
         if not quad:
-            QtWidgets.QMessageBox.information(self, 'Rectify', 'Rectify the image first.')
+            QtWidgets.QMessageBox.warning(self, 'Rectify', 'No quad selection found')
             return
-        # if image already rectified, warn user that contours will be cleared
-        if self.image_rectified is not None and self.viewport.contours:
-            resp = QtWidgets.QMessageBox.question(self, 'Re-rectify', 'Re-rectifying will clear existing contours. Continue?')
-            if resp != QtWidgets.QMessageBox.StandardButton.Yes:
-                return
-            # clear contours
-            self.viewport.contours = []
-            self.viewport.current_contour = []
-            # Auto-refresh STL preview if open (will clear preview since no contours)
-            self.auto_refresh_stl_preview()
+            
+        self.viewport.contours = []
+        self.viewport.current_contour = []
+        # Auto-refresh STL preview if open (will clear preview since no contours)
+        self.auto_refresh_stl_preview()
 
         src = np.array(quad, dtype=np.float32)
         # compute target width/height from edge lengths (top/bottom and left/right)
@@ -2448,7 +3135,9 @@ class MainWindow(QtWidgets.QMainWindow):
             return
             
         try:
-            mesh = self.generate_stl_for_export(self.viewport.contours, self.pixels_per_mm, getattr(self, 'hidden_layers', set()))
+            # Use effective contours (with rounded corners) for export
+            effective_contours = self.viewport.get_effective_contours()
+            mesh = self.generate_stl_for_export(effective_contours, self.pixels_per_mm, getattr(self, 'hidden_layers', set()))
             if mesh:
                 mesh.export(filename)
                 self.status.showMessage(f'STL exported: {filename}')
@@ -2966,26 +3655,25 @@ class STLPreviewWindow(QtWidgets.QDialog):
     
     def __init__(self, parent=None):
         super().__init__(parent)
-        
+
         # Set window title based on OpenGL availability
         if OPENGL_AVAILABLE:
             self.setWindowTitle('STL Preview - 3D View')
         else:
             self.setWindowTitle('STL Preview - Info View (OpenGL not available)')
-        
+
         # Set application icon
         icon_path = get_resource_path('app_icon.png')
         if os.path.exists(icon_path):
             self.setWindowIcon(QtGui.QIcon(icon_path))
-            
+
         self.setModal(False)
-        self.resize(800, 600)  # Larger default size for better 3D viewing
-        
+        self.resize(800, 600)
+
         layout = QtWidgets.QVBoxLayout(self)
-        
+
         # OpenGL status warning
         if not OPENGL_AVAILABLE:
-            # Create appropriate warning message based on build type
             if is_exe_build():
                 warning_text = (
                     "⚠️ 3D Preview requires OpenGL\n\n"
@@ -3006,7 +3694,7 @@ class STLPreviewWindow(QtWidgets.QDialog):
                     "• Update graphics drivers\n"
                     "• See OPENGL_SETUP.md for details"
                 )
-            
+
             opengl_warning = QtWidgets.QLabel(warning_text)
             opengl_warning.setStyleSheet(
                 "background-color: #444; color: #ffcc00; padding: 12px; "
@@ -3015,22 +3703,18 @@ class STLPreviewWindow(QtWidgets.QDialog):
             )
             opengl_warning.setWordWrap(True)
             layout.addWidget(opengl_warning)
-        
-        # Info bar
+
+        # Info bar (no manual refresh button)
         info_layout = QtWidgets.QHBoxLayout()
-        self.info_label = QtWidgets.QLabel("No STL loaded")
+        self.info_label = QtWidgets.QLabel("Ready (auto-refresh)")
         info_layout.addWidget(self.info_label)
-        
-        self.refresh_btn = QtWidgets.QPushButton("Refresh")
-        self.refresh_btn.clicked.connect(self.refresh_preview)
-        info_layout.addWidget(self.refresh_btn)
-        
+
         self.export_btn = QtWidgets.QPushButton("Export STL...")
         self.export_btn.clicked.connect(self.export_stl)
         info_layout.addWidget(self.export_btn)
-        
+
         layout.addLayout(info_layout)
-        
+
         # Choose preview widget based on OpenGL availability
         if OPENGL_AVAILABLE:
             self.preview_widget = STLPreviewWidget()
@@ -3038,7 +3722,7 @@ class STLPreviewWindow(QtWidgets.QDialog):
             # Fallback to text-based preview
             self.preview_widget = QtWidgets.QTextEdit()
             self.preview_widget.setReadOnly(True)
-            
+
             # Create appropriate fallback text based on build type
             if is_exe_build():
                 fallback_text = """🔧 OPENGL SETUP - 3D PREVIEW
@@ -3097,11 +3781,10 @@ class STLPreviewWindow(QtWidgets.QDialog):
                 "font-family: 'Segoe UI', 'Consolas', monospace; "
                 "font-size: 10px; padding: 10px; border-radius: 4px;"
             )
-            
+
         layout.addWidget(self.preview_widget)
-        
-        # Remove status label to give more space to 3D viewport
-        # Controls are intuitive: left drag = rotate, mouse wheel = zoom
+
+        # Controls: left drag = rotate, mouse wheel = zoom
         
     def set_contours(self, contours, pixels_per_mm=None, hidden_layers=None):
         """Generate STL mesh from contours"""
@@ -3239,7 +3922,8 @@ class STLPreviewWindow(QtWidgets.QDialog):
         try:
             main_window = self.parent()
             if hasattr(main_window, 'viewport') and hasattr(main_window, 'pixels_per_mm'):
-                contours = main_window.viewport.contours
+                # Use effective contours (with rounded corners) for consistency
+                contours = main_window.viewport.get_effective_contours()
                 pixels_per_mm = main_window.pixels_per_mm
                 hidden_layers = getattr(main_window, 'hidden_layers', set())
                 self.set_contours(contours, pixels_per_mm, hidden_layers)
@@ -3269,7 +3953,8 @@ class STLPreviewWindow(QtWidgets.QDialog):
             try:
                 main_window = self.parent()
                 # Get contours and other required parameters
-                contours = main_window.viewport.contours
+                # Use effective contours (with rounded corners) for export
+                contours = main_window.viewport.get_effective_contours()
                 pixels_per_mm = main_window.pixels_per_mm
                 hidden_layers = getattr(main_window, 'hidden_layers', set())
                 

@@ -1,3 +1,45 @@
+2025-08-21T01:10:00Z ui: remove Refresh in STL preview, export uses rounded (app.py)
+- Removed manual Refresh button; preview auto-refreshes from main window.
+- Export from preview now uses `get_effective_contours()` so fillets are preserved.
+
+2025-08-21T00:42:00Z stl: preview uses rounded (effective) contours (app.py)
+- Pass `get_effective_contours()` when opening STL preview and during auto-refresh.
+- Ensures filleted corners appear in the preview immediately after rounding.
+
+2025-08-21T00:25:00Z ui: offset rounded-corner green dots to avoid overlap (app.py)
+- Moved green corner-radius handle 10px along angle bisector in widget space.
+- Updated hit-testing to use the same offset position in rounded-corners mode.
+- Prevents conflict with normal edit handles; enables reliable drag on green dot.
+
+2025-08-21T00:10:00Z ui: drag-and-drop corner radius with visual handles (app.py)
+- Replaced dialog-based corner radius with intuitive drag-and-drop interaction.
+- Added visual corner dots (green, orange, red) that appear in rounded corners mode.
+- Implemented real-time radius calculation based on drag distance from corner.
+- Added live preview: radius updates visually while dragging dot away from corner.
+- Enhanced mouseMoveEvent and mouseReleaseEvent for corner radius dragging state.
+- Corner dots highlight on hover and change color during drag operation.
+
+2025-08-20T23:55:00Z ui: corner radius dialog with slider and live preview (app.py)
+- Added CornerRadiusDialog class with interactive slider for radius adjustment.
+- Clicking corner in rounded corners mode now opens dialog instead of direct application.
+- Added _calculate_max_corner_radius method to determine maximum possible radius.
+- Dialog features live preview, real-time value display (px/mm), OK/Cancel buttons.
+- Slider automatically scales to maximum safe radius for selected corner.
+- Live preview updates corner radius in real-time while dragging slider.
+
+2025-08-20T23:45:00Z ui: distance-based radius for rounded corners mode (app.py)
+- Modified rounded corners mode to calculate radius based on cursor distance from corner.
+- Added _hover_radius for real-time ghost preview showing calculated radius.
+- Updated mouseMoveEvent to calculate radius from distance to corner vertex.
+- Changed mousePressEvent to apply calculated radius instead of fixed 5px default.
+- Enhanced ghost preview to show dynamic radius while hovering in rounded corners mode.
+
+2025-08-20T23:15:00Z fix: repair broken on_rectify function (app.py)
+- Fixed missing quad variable in on_rectify function that caused NameError.
+- Added proper quad validation and retrieval from viewport.get_quad().
+- Fixed unreachable code after return statement.
+- Application now launches and works correctly again.
+
 2025-08-20T23:05:00Z ui: auto-refresh STL preview on contour edits (app.py)
 - Added debounced `schedule_auto_refresh_stl_preview()` in MainWindow.
 - Wired vertex moves, geometric radius/center edits, and whole-contour drags to schedule refreshes.
