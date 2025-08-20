@@ -2025,6 +2025,20 @@ class STLPreviewWidget(QOpenGLWidget if OPENGL_AVAILABLE else QtWidgets.QWidget)
                 dimensions = max_bounds - min_bounds
                 bounds_info = f"Dimensions: {dimensions[0]:.2f} × {dimensions[1]:.2f} × {dimensions[2]:.2f} mm"
             
+            # Determine appropriate help message based on build type
+            if is_exe_build():
+                help_message = (
+                    "💡 OpenGL support depends on system:\n"
+                    "   • Update graphics drivers\n"
+                    "   • Install Visual C++ Redistributable\n"
+                    "   • Check hardware OpenGL support"
+                )
+            else:
+                help_message = (
+                    "💡 For real 3D preview, install:\n"
+                    "   pip install PyOpenGL PyOpenGL_accelerate"
+                )
+            
             info_text = (
                 "🔧 STL Preview (Fallback Mode)\n"
                 "⚠️ OpenGL not available - showing mesh info\n\n"
@@ -2039,8 +2053,7 @@ class STLPreviewWidget(QOpenGLWidget if OPENGL_AVAILABLE else QtWidgets.QWidget)
                 "🖱️ Controls (simulation):\n"
                 "   Left drag - rotate view\n"
                 "   Mouse wheel - zoom\n\n"
-                "💡 For real 3D preview, install:\n"
-                "   pip install PyOpenGL PyOpenGL_accelerate"
+                f"{help_message}"
             )
             
             painter.drawText(self.rect().adjusted(10, 10, -10, -10), QtCore.Qt.AlignLeft | QtCore.Qt.TextWordWrap, info_text)
@@ -2110,15 +2123,29 @@ class STLPreviewWindow(QtWidgets.QDialog):
         
         # OpenGL status warning
         if not OPENGL_AVAILABLE:
-            opengl_warning = QtWidgets.QLabel(
-                "⚠️ 3D Preview requires OpenGL\n\n"
-                "✅ STL Export works normally!\n"
-                "❌ No 3D preview\n\n"
-                "To enable 3D preview:\n"
-                "• pip install PyOpenGL PyOpenGL_accelerate\n"
-                "• Update graphics drivers\n"
-                "• See OPENGL_SETUP.md for details"
-            )
+            # Create appropriate warning message based on build type
+            if is_exe_build():
+                warning_text = (
+                    "⚠️ 3D Preview requires OpenGL\n\n"
+                    "✅ STL Export works normally!\n"
+                    "❌ No 3D preview\n\n"
+                    "To enable 3D preview:\n"
+                    "• Update graphics drivers\n"
+                    "• Install Visual C++ Redistributable\n"
+                    "• Check hardware OpenGL support"
+                )
+            else:
+                warning_text = (
+                    "⚠️ 3D Preview requires OpenGL\n\n"
+                    "✅ STL Export works normally!\n"
+                    "❌ No 3D preview\n\n"
+                    "To enable 3D preview:\n"
+                    "• pip install PyOpenGL PyOpenGL_accelerate\n"
+                    "• Update graphics drivers\n"
+                    "• See OPENGL_SETUP.md for details"
+                )
+            
+            opengl_warning = QtWidgets.QLabel(warning_text)
             opengl_warning.setStyleSheet(
                 "background-color: #444; color: #ffcc00; padding: 12px; "
                 "border-radius: 6px; font-weight: bold; margin-bottom: 8px; "
@@ -2149,7 +2176,34 @@ class STLPreviewWindow(QtWidgets.QDialog):
             # Fallback to text-based preview
             self.preview_widget = QtWidgets.QTextEdit()
             self.preview_widget.setReadOnly(True)
-            fallback_text = """🔧 OPENGL SETUP - 3D PREVIEW
+            
+            # Create appropriate fallback text based on build type
+            if is_exe_build():
+                fallback_text = """🔧 OPENGL SETUP - 3D PREVIEW
+
+✅ STL EXPORT ALWAYS WORKS!
+❌ No 3D preview
+
+🔧 Troubleshooting for EXE:
+   1. Update graphics drivers
+   2. Install Visual C++ Redistributable
+   3. Check hardware OpenGL support
+   4. Run as administrator if needed
+
+🖥️ System Requirements:
+   • Windows 10/11: ✅
+   • OpenGL 2.0+: required
+   • DirectX 11+: recommended
+
+💡 Without OpenGL you can still:
+   ✅ Export STL
+   ✅ Add contours
+   ✅ Calibrate scale
+   ✅ Manage layers
+
+📞 OpenGL libraries are built-in to this EXE"""
+            else:
+                fallback_text = """🔧 OPENGL SETUP - 3D PREVIEW
 
 ✅ STL EXPORT ALWAYS WORKS!
 ❌ No 3D preview
@@ -2379,6 +2433,10 @@ def get_resource_path(relative_path):
     except Exception:
         base_path = os.path.abspath(".")
     return os.path.join(base_path, relative_path)
+
+def is_exe_build():
+    """Check if running as PyInstaller EXE"""
+    return hasattr(sys, '_MEIPASS')
 
 def main():
     app = QtWidgets.QApplication(sys.argv)

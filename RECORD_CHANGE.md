@@ -1,5 +1,13 @@
 # Change Record
 
+## 2025-01-19 23:24 UTC - Updated OpenGL Messages for EXE Builds
+**Description:** Updated OpenGL fallback messages to be appropriate for EXE builds with bundled PyOpenGL
+**Files Modified:**
+- `app.py` - Added is_exe_build() function to detect PyInstaller builds
+- `app.py` - Updated OpenGL warning messages to not suggest pip install in EXE builds
+- `app.py` - Updated fallback text to indicate OpenGL libraries are built-in to EXE
+- **User Experience:** EXE builds no longer show confusing "pip install PyOpenGL" suggestions
+
 ## 2025-01-19 23:18 UTC - Fixed Application Icons in EXE Build
 **Description:** Fixed missing application icons in window title bars for EXE build using PyInstaller resource paths
 **Files Modified:**
