@@ -21,9 +21,11 @@ except Exception:
 try:
     from shapely.geometry import Polygon
     from shapely.validation import explain_validity
+    from shapely.ops import unary_union
 except Exception:
     Polygon = None
     explain_validity = None
+    unary_union = None
 
 try:
     import trimesh
@@ -227,6 +229,62 @@ class LayersPanel(QtWidgets.QWidget):
         return False
 
 
+def fix_self_intersections(contour_points):
+    """
+    Automatically fix self-intersections in a polygon contour.
+    Returns a list of fixed contour points or None if fixing failed.
+    """
+    if Polygon is None:
+        return None
+    
+    try:
+        # Create polygon from points
+        if len(contour_points) < 3:
+            return None
+            
+        poly_coords = [(p.x(), p.y()) for p in contour_points]
+        polygon = Polygon(poly_coords)
+        
+        # If already valid, return original
+        if polygon.is_valid:
+            return contour_points
+            
+        # Try to fix using buffer(0) technique
+        fixed_polygon = polygon.buffer(0)
+        
+        # If fixed polygon is empty or not valid, try alternative methods
+        if fixed_polygon.is_empty or not fixed_polygon.is_valid:
+            # Try making polygon using convex hull as fallback
+            fixed_polygon = polygon.convex_hull
+            
+        # Extract coordinates from fixed polygon
+        if hasattr(fixed_polygon, 'exterior'):
+            # Simple polygon
+            coords = list(fixed_polygon.exterior.coords)[:-1]  # Remove duplicate last point
+        elif hasattr(fixed_polygon, 'geoms'):
+            # MultiPolygon - take the largest part
+            largest_area = 0
+            best_coords = None
+            for geom in fixed_polygon.geoms:
+                if hasattr(geom, 'exterior') and geom.area > largest_area:
+                    largest_area = geom.area
+                    best_coords = list(geom.exterior.coords)[:-1]
+            coords = best_coords if best_coords else None
+        else:
+            coords = None
+            
+        if not coords or len(coords) < 3:
+            return None
+            
+        # Convert back to QPointF
+        fixed_points = [QtCore.QPointF(x, y) for x, y in coords]
+        return fixed_points
+        
+    except Exception as e:
+        print(f"Error fixing self-intersections: {e}")
+        return None
+
+
 class ViewportWidget(QtWidgets.QWidget):
     measurement_finished = QtCore.Signal(float)
 
@@ -265,6 +323,7 @@ class ViewportWidget(QtWidgets.QWidget):
         self.shape_current_point = None
         self._user_zoomed = False
         self.setMouseTracking(True)
+        self.setFocusPolicy(QtCore.Qt.StrongFocus)  # Enable keyboard events
         self._cursor_pos = None
 
     def load_image(self, qimg: QtGui.QImage):
@@ -284,6 +343,22 @@ class ViewportWidget(QtWidgets.QWidget):
         w = int(self._pixmap.width() * self._zoom)
         h = int(self._pixmap.height() * self._zoom)
         p.drawPixmap(QtCore.QRect(self._offset, QtCore.QSize(w, h)), self._pixmap)
+
+        # Debug: Gold border when in drawing mode (ready to draw)
+        if (self.is_in_drawing_mode() and not self.is_in_shape_editing_mode()):
+            gold_pen = QtGui.QPen(QtGui.QColor(255, 215, 0), 1)  # Gold color
+            p.setPen(gold_pen)
+            p.setBrush(QtCore.Qt.NoBrush)
+            image_rect = QtCore.QRect(self._offset, QtCore.QSize(w, h))
+            p.drawRect(image_rect)
+        
+        # Debug: Red border when in editing mode (actively drawing/editing)
+        if self.is_in_shape_editing_mode():
+            red_pen = QtGui.QPen(QtGui.QColor(255, 80, 80), 2)  # Red color, thicker
+            p.setPen(red_pen)
+            p.setBrush(QtCore.Qt.NoBrush)
+            image_rect = QtCore.QRect(self._offset, QtCore.QSize(w, h))
+            p.drawRect(image_rect)
 
         # quad
         if self.quad and len(self.quad) == 4:
@@ -380,66 +455,119 @@ class ViewportWidget(QtWidgets.QWidget):
             p.drawEllipse(QtCore.QPointF(sp.x(), sp.y()), 5, 5)
             p.drawEllipse(QtCore.QPointF(ep.x(), ep.y()), 5, 5)
 
-        # loupe: show during handle drag, contour drawing, measurement
-        show_loupe_basic = (self.dragging_handle is not None) or (self.active_tool == 'add_contour' and (self.current_contour or self.shape_start_point is not None)) or self._measuring
+        # loupe: show during handle drag, drawing mode (when over image), measurement
+        show_loupe_basic = (self.dragging_handle is not None) or self._measuring
+        # Drawing mode: show loupe only when cursor is inside gold region (image area)
+        show_loupe_drawing = (self.is_in_drawing_mode() and 
+                             self._last_mouse_pos and 
+                             self.is_point_over_image(self._last_mouse_pos))
+        # Shape editing mode: show loupe during active editing
+        show_loupe_editing = self.is_in_shape_editing_mode()
         # Set Size mode: show loupe only when actively measuring (not just when mode is selected)
         show_loupe_set_size = (self.active_tool == 'set_size' and self._measuring and self._last_mouse_pos and self.is_point_over_image(self._last_mouse_pos))
-        show_loupe = show_loupe_basic or show_loupe_set_size
-        if self._last_mouse_pos and self._pixmap and show_loupe:
+        show_loupe = show_loupe_basic or show_loupe_drawing or show_loupe_editing or show_loupe_set_size
+        
+        # For loupe positioning: use actual mouse position, with fallback for editing mode
+        loupe_pos = self._last_mouse_pos
+        if show_loupe_editing and not loupe_pos:
+            # In editing mode, if no mouse position, use center of image area
+            if self._pixmap:
+                img_center_x = self._offset.x() + (self._pixmap.width() * self._zoom) / 2
+                img_center_y = self._offset.y() + (self._pixmap.height() * self._zoom) / 2
+                loupe_pos = QtCore.QPointF(img_center_x, img_center_y)
+            else:
+                loupe_pos = QtCore.QPointF(self.width() / 2, self.height() / 2)
+        
+        if loupe_pos and self._pixmap and show_loupe:
             try:
                 src_radius = 32
                 mag = 4
-                img_pt = self.widget_to_image(self._last_mouse_pos)
+                img_pt = self.widget_to_image(loupe_pos)
                 cx, cy = int(img_pt.x()), int(img_pt.y())
                 pix = self._pixmap
-                src_rect = QtCore.QRect(cx - src_radius, cy - src_radius, src_radius * 2, src_radius * 2)
-                src_rect = src_rect.intersected(pix.rect())
-                if not src_rect.isEmpty():
-                    sub = pix.copy(src_rect)
-                    tw, th = src_rect.width() * mag, src_rect.height() * mag
-                    margin = 12
+                
+                # Create virtual expanded source with margin for consistent loupe behavior
+                margin_size = src_radius
+                expanded_rect = QtCore.QRect(cx - src_radius, cy - src_radius, src_radius * 2, src_radius * 2)
+                
+                # Create expanded pixmap with black margins
+                expanded_pixmap = QtGui.QPixmap(expanded_rect.size())
+                expanded_pixmap.fill(QtCore.Qt.black)
+                
+                # Calculate intersection with actual image
+                actual_rect = expanded_rect.intersected(pix.rect())
+                
+                # If no intersection (point outside image), show center of image instead
+                if actual_rect.isEmpty():
+                    # Fallback: show center of image
+                    center_x = pix.width() // 2
+                    center_y = pix.height() // 2
+                    expanded_rect = QtCore.QRect(center_x - src_radius, center_y - src_radius, src_radius * 2, src_radius * 2)
+                    actual_rect = expanded_rect.intersected(pix.rect())
+                
+                if not actual_rect.isEmpty():
+                    # Copy actual image data to expanded pixmap
+                    painter = QtGui.QPainter(expanded_pixmap)
+                    painter.setRenderHint(QtGui.QPainter.SmoothPixmapTransform, True)
                     
-                    # Smart positioning: avoid cursor overlap
-                    cursor_x = self._last_mouse_pos.x() if hasattr(self._last_mouse_pos, 'x') else self._last_mouse_pos.x()
-                    cursor_y = self._last_mouse_pos.y() if hasattr(self._last_mouse_pos, 'y') else self._last_mouse_pos.y()
+                    # Calculate offset where to place the actual image data
+                    offset_x = actual_rect.x() - expanded_rect.x()
+                    offset_y = actual_rect.y() - expanded_rect.y()
                     
-                    # Default to bottom-right
-                    x = self.width() - tw - margin
-                    y = self.height() - th - margin
-                    
-                    # Check if cursor overlaps with loupe region
-                    loupe_rect = QtCore.QRectF(x - 4, y - 4, tw + 8, th + 8)
-                    if loupe_rect.contains(cursor_x, cursor_y):
-                        # Move to opposite corner (top-left)
-                        x = margin
-                        y = margin
+                    actual_sub = pix.copy(actual_rect)
+                    painter.drawPixmap(offset_x, offset_y, actual_sub)
+                    painter.end()
+                
+                # Fixed loupe size
+                fixed_size = src_radius * 2 * mag
+                tw, th = fixed_size, fixed_size
+                margin = 12
+                
+                # Smart positioning: avoid cursor overlap
+                cursor_x = loupe_pos.x() if hasattr(loupe_pos, 'x') else loupe_pos.x()
+                cursor_y = loupe_pos.y() if hasattr(loupe_pos, 'y') else loupe_pos.y()
+                
+                # Default to bottom-right
+                x = self.width() - tw - margin
+                y = self.height() - th - margin
+                
+                # Check if cursor overlaps with loupe region
+                loupe_rect = QtCore.QRectF(x - 4, y - 4, tw + 8, th + 8)
+                if loupe_rect.contains(cursor_x, cursor_y):
+                    # Move to opposite corner (top-left)
+                    x = margin
+                    y = margin
 
-                    outer = QtCore.QRectF(x - 4, y - 4, tw + 8, th + 8)
-                    p.setRenderHint(QtGui.QPainter.Antialiasing, True)
-                    p.setBrush(QtGui.QColor(10, 10, 10, 200))
-                    p.setPen(QtGui.QPen(QtGui.QColor(200, 200, 200), 1))
-                    p.drawEllipse(outer)
+                outer = QtCore.QRectF(x - 4, y - 4, tw + 8, th + 8)
+                p.setRenderHint(QtGui.QPainter.Antialiasing, True)
+                p.setBrush(QtGui.QColor(10, 10, 10, 200))
+                p.setPen(QtGui.QPen(QtGui.QColor(200, 200, 200), 1))
+                p.drawEllipse(outer)
 
-                    clip_path = QtGui.QPainterPath()
-                    clip_path.addEllipse(QtCore.QRectF(x, y, tw, th))
-                    p.setClipPath(clip_path)
-                    p.drawPixmap(QtCore.QRect(x, y, tw, th), sub.scaled(tw, th, QtCore.Qt.KeepAspectRatio))
-                    p.setClipping(False)
+                # Scale the expanded pixmap to loupe size
+                loupe_content = expanded_pixmap.scaled(fixed_size, fixed_size, QtCore.Qt.IgnoreAspectRatio, QtCore.Qt.SmoothTransformation)
 
-                    frame_pen = QtGui.QPen(QtGui.QColor(220, 220, 220), 2)
-                    p.setPen(frame_pen)
-                    p.setBrush(QtCore.Qt.NoBrush)
-                    p.drawEllipse(QtCore.QRectF(x, y, tw, th))
+                clip_path = QtGui.QPainterPath()
+                clip_path.addEllipse(QtCore.QRectF(x, y, tw, th))
+                p.setClipPath(clip_path)
+                p.drawPixmap(QtCore.QRect(x, y, tw, th), loupe_content)
+                p.setClipping(False)
 
-                    cxw = x + tw / 2
-                    cyw = y + th / 2
-                    ch_pen = QtGui.QPen(QtGui.QColor(255, 80, 80), 1)
-                    p.setPen(ch_pen)
-                    hl = max(6, tw * 0.08)
-                    p.drawLine(QtCore.QPointF(cxw - hl, cyw), QtCore.QPointF(cxw + hl, cyw))
-                    p.drawLine(QtCore.QPointF(cxw, cyw - hl), QtCore.QPointF(cxw, cyw + hl))
-                    p.setBrush(QtGui.QColor(255, 80, 80))
-                    p.drawEllipse(QtCore.QPointF(cxw, cyw), 2.5, 2.5)
+                frame_pen = QtGui.QPen(QtGui.QColor(220, 220, 220), 2)
+                p.setPen(frame_pen)
+                p.setBrush(QtCore.Qt.NoBrush)
+                p.drawEllipse(QtCore.QRectF(x, y, tw, th))
+
+                # Crosshair always in center - cursor is always centered in virtual expanded rect
+                cxw = x + tw / 2
+                cyw = y + th / 2
+                ch_pen = QtGui.QPen(QtGui.QColor(255, 80, 80), 1)
+                p.setPen(ch_pen)
+                hl = max(6, tw * 0.08)
+                p.drawLine(QtCore.QPointF(cxw - hl, cyw), QtCore.QPointF(cxw + hl, cyw))
+                p.drawLine(QtCore.QPointF(cxw, cyw - hl), QtCore.QPointF(cxw, cyw + hl))
+                p.setBrush(QtGui.QColor(255, 80, 80))
+                p.drawEllipse(QtCore.QPointF(cxw, cyw), 2.5, 2.5)
             except Exception:
                 pass
 
@@ -624,11 +752,45 @@ class ViewportWidget(QtWidgets.QWidget):
                             poly_px = [(p.x(), p.y()) for p in self.current_contour]
                             valid = True
                             reason = ''
+                            fixed_contour = None
+                            
                             if Polygon is not None:
                                 shp = Polygon(poly_px)
                                 if not shp.is_valid:
-                                    valid = False
-                                    reason = explain_validity(shp) if explain_validity else 'Invalid polygon'
+                                    # Try to automatically fix self-intersections
+                                    fixed_contour = fix_self_intersections(self.current_contour)
+                                    if fixed_contour:
+                                        # Show success message
+                                        reply = QtWidgets.QMessageBox.information(
+                                            self, 'Contour Fixed', 
+                                            'Self-intersections detected and automatically fixed!\n\nWould you like to use the corrected contour?',
+                                            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+                                            QtWidgets.QMessageBox.Yes
+                                        )
+                                        if reply == QtWidgets.QMessageBox.Yes:
+                                            # Use the fixed contour
+                                            self.contours.append(fixed_contour)
+                                            self.current_contour = []
+                                            # Update mode label to exit editing mode
+                                            if hasattr(self, 'main_window') and self.main_window:
+                                                self.main_window.update_mode_label()
+                                            self._last_mouse_pos = None
+                                            try:
+                                                mw = self.window()
+                                                if hasattr(mw, 'add_layer'):
+                                                    mw.add_layer(f'Contour {len(self.contours)}')
+                                            except Exception as e:
+                                                print(f"Layer add error: {e}")
+                                            self.update()
+                                            return
+                                        else:
+                                            # User rejected fix, show original error
+                                            valid = False
+                                            reason = explain_validity(shp) if explain_validity else 'Self-intersections detected'
+                                    else:
+                                        # Auto-fix failed
+                                        valid = False
+                                        reason = f"Self-intersections detected and could not be automatically fixed: {explain_validity(shp) if explain_validity else 'Invalid polygon'}"
                                 elif shp.area <= 0.0:
                                     valid = False
                                     reason = 'Zero area'
@@ -653,6 +815,9 @@ class ViewportWidget(QtWidgets.QWidget):
 
                             self.contours.append(self.current_contour.copy())
                             self.current_contour = []
+                            # Update mode label to exit editing mode
+                            if hasattr(self, 'main_window') and self.main_window:
+                                self.main_window.update_mode_label()
                             self._last_mouse_pos = None
                             try:
                                 mw = self.window()
@@ -664,6 +829,9 @@ class ViewportWidget(QtWidgets.QWidget):
                             return
 
                     self.current_contour.append(new_pt)
+                    # Update mode label to show editing mode
+                    if hasattr(self, 'main_window') and self.main_window:
+                        self.main_window.update_mode_label()
                     self.update()
                     return
                     
@@ -672,10 +840,45 @@ class ViewportWidget(QtWidgets.QWidget):
                     if self.shape_start_point is None:
                         self.shape_start_point = QtCore.QPointF(img_pt.x(), img_pt.y())
                         self.shape_current_point = self.shape_start_point
+                        # Update mode label to show editing mode
+                        if hasattr(self, 'main_window') and self.main_window:
+                            self.main_window.update_mode_label()
                         self.update()
                         return
 
         super().mousePressEvent(event)
+
+    def enterEvent(self, event):
+        """Ensure _last_mouse_pos is set when mouse enters widget"""
+        cursor_pos = self.mapFromGlobal(QtGui.QCursor.pos())
+        self._last_mouse_pos = QtCore.QPointF(cursor_pos.x(), cursor_pos.y())
+        self.update()
+        super().enterEvent(event)
+
+    def keyPressEvent(self, event):
+        """Handle key press events, especially ESC for canceling editing"""
+        if event.key() == QtCore.Qt.Key_Escape:
+            # Cancel editing mode for polygon
+            if self.is_in_shape_editing_mode():
+                if self.contour_mode == 'polygon' and len(self.current_contour) > 0:
+                    # Cancel polygon drawing
+                    self.current_contour = []
+                    # Update mode label to exit editing mode
+                    if hasattr(self, 'main_window') and self.main_window:
+                        self.main_window.update_mode_label()
+                    self.update()
+                    return
+                elif self.contour_mode in ['circle', 'ellipse', 'rectangle'] and self.shape_start_point is not None:
+                    # Cancel geometric shape drawing
+                    self.shape_start_point = None
+                    self.shape_current_point = None
+                    # Update mode label to exit editing mode
+                    if hasattr(self, 'main_window') and self.main_window:
+                        self.main_window.update_mode_label()
+                    self.update()
+                    return
+        
+        super().keyPressEvent(event)
 
     def mouseMoveEvent(self, event):
         try:
@@ -723,6 +926,10 @@ class ViewportWidget(QtWidgets.QWidget):
                 # Update preview for geometric shapes
                 img_pt = self.widget_to_image(event.pos())
                 self.shape_current_point = QtCore.QPointF(img_pt.x(), img_pt.y())
+                self.update()
+                return
+            else:
+                # Always update in drawing mode for loupe responsiveness
                 self.update()
                 return
 
@@ -814,6 +1021,9 @@ class ViewportWidget(QtWidgets.QWidget):
             # Reset shape state
             self.shape_start_point = None
             self.shape_current_point = None
+            # Update mode label to exit editing mode
+            if hasattr(self, 'main_window') and self.main_window:
+                self.main_window.update_mode_label()
             self.update()
             return
 
@@ -865,6 +1075,25 @@ class ViewportWidget(QtWidgets.QWidget):
         return (0 <= img_pt.x() < self._pixmap.width() and 
                 0 <= img_pt.y() < self._pixmap.height())
 
+    def is_in_drawing_mode(self) -> bool:
+        """Tryb rysowania: gdy Add Contour tool jest aktywny i pojawiają się ikonki"""
+        return self.active_tool == 'add_contour'
+    
+    def is_in_shape_editing_mode(self) -> bool:
+        """Tryb edycji kształtu: gdy już rysujemy/edytujemy konkretny kształt"""
+        if not self.is_in_drawing_mode():
+            return False
+        
+        # Polygon: editing when has points
+        if self.contour_mode == 'polygon':
+            return len(self.current_contour) > 0
+            
+        # Geometric shapes: editing when started
+        if self.contour_mode in ['circle', 'ellipse', 'rectangle']:
+            return self.shape_start_point is not None
+            
+        return False
+
     def image_to_widget(self, ipt: QtCore.QPointF) -> QtCore.QPointF:
         return QtCore.QPointF(ipt.x() * self._zoom + self._offset.x(), ipt.y() * self._zoom + self._offset.y())
 
@@ -876,6 +1105,10 @@ class ViewportWidget(QtWidgets.QWidget):
         self.shape_start_point = None
         self.shape_current_point = None
         self.update()
+        
+        # Update mode label
+        if hasattr(self, 'main_window') and self.main_window:
+            self.main_window.update_mode_label()
 
     def generate_circle_contour(self, center: QtCore.QPointF, radius_point: QtCore.QPointF) -> List[QtCore.QPointF]:
         """Generate a circle contour from center and radius point"""
@@ -929,6 +1162,9 @@ class ViewportWidget(QtWidgets.QWidget):
             self.current_contour = []
             self.shape_start_point = None
             self.shape_current_point = None
+            # Update mode label when exiting drawing/editing mode
+            if hasattr(self, 'main_window') and self.main_window:
+                self.main_window.update_mode_label()
         if tool_name == 'set_size':
             # If switching to Set Size and we have saved measurement + scale exists, restore the line
             parent_window = self.parent()
@@ -948,6 +1184,10 @@ class ViewportWidget(QtWidgets.QWidget):
             # clear last mouse pos so loupe doesn't cover handles immediately
             self._last_mouse_pos = None
         self.update()
+        
+        # Notify main window to update mode label
+        if hasattr(self, 'main_window') and self.main_window:
+            self.main_window.update_mode_label()
 
     def set_quad(self, quad_points: List[Tuple[float, float]]):
         self.quad = [QtCore.QPointF(float(x), float(y)) for (x, y) in quad_points]
@@ -1306,9 +1546,39 @@ class MainWindow(QtWidgets.QMainWindow):
         # status bar
         self.status = self.statusBar()
         self.status.showMessage('Ready')
+        
+        # Mode label on the right side of status bar
+        self.mode_label = QtWidgets.QLabel()
+        self.mode_label.setAlignment(QtCore.Qt.AlignCenter)
+        self.mode_label.setMinimumWidth(120)
+        self.mode_label.setStyleSheet("QLabel { color: #888; font-weight: bold; }")
+        self.status.addPermanentWidget(self.mode_label)
+        self.update_mode_label()
 
         # connect signals
         self.viewport.measurement_finished.connect(self.on_measurement_finished)
+
+    def update_mode_label(self):
+        """Update the mode label in status bar"""
+        if not hasattr(self, 'mode_label'):
+            return
+            
+        if self.viewport.is_in_shape_editing_mode():
+            shape_name = self.viewport.contour_mode.title()
+            self.mode_label.setText(f"📝 Editing {shape_name}")
+            self.mode_label.setStyleSheet("QLabel { color: #4CAF50; font-weight: bold; }")
+        elif self.viewport.is_in_drawing_mode():
+            self.mode_label.setText("✏️ Drawing Mode")
+            self.mode_label.setStyleSheet("QLabel { color: #2196F3; font-weight: bold; }")
+        elif self.viewport.active_tool == 'set_size':
+            self.mode_label.setText("📏 Set Size")
+            self.mode_label.setStyleSheet("QLabel { color: #FF9800; font-weight: bold; }")
+        elif self.viewport.active_tool == 'quad':
+            self.mode_label.setText("📐 Rectify")
+            self.mode_label.setStyleSheet("QLabel { color: #9C27B0; font-weight: bold; }")
+        else:
+            self.mode_label.setText("🖱️ View Mode")
+            self.mode_label.setStyleSheet("QLabel { color: #888; font-weight: bold; }")
 
     def _enable_contour_actions(self, enabled: bool):
         """Enable or disable all contour drawing actions"""

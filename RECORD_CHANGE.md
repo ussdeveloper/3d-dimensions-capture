@@ -1,5 +1,357 @@
 # Change Record
 
+## 2025-08-20 20:15 UTC - Added Automatic Self-Intersection Fixing
+**Description:** Added automatic detection and fixing of self-intersecting polygons
+**User Request:** "czy mozesz zrobic tak ze jak sie pojawiaja self intersections to automatycznie tworzysz obiekt"
+**Implementation:**
+- Added `fix_self_intersections()` function using Shapely buffer(0) technique
+- Modified polygon validation logic to automatically attempt fixing
+- Added user confirmation dialog for accepting auto-fixed contours
+**Behavior:**
+1. **Detection:** When self-intersections are detected during polygon closure
+2. **Auto-Fix:** Shapely `buffer(0)` removes self-intersections automatically
+3. **Fallback:** If buffer(0) fails, tries convex hull as backup
+4. **User Choice:** Shows dialog "Self-intersections detected and automatically fixed! Would you like to use the corrected contour?"
+5. **Success:** If user accepts, corrected contour is added to layers
+6. **Rejection:** If user rejects, shows original error message
+**Technical Implementation:**
+- **Primary Method:** `polygon.buffer(0)` - standard technique for removing self-intersections
+- **Fallback Method:** `polygon.convex_hull` - creates valid polygon from problematic one
+- **Multi-Polygon Handling:** Extracts largest polygon if result is MultiPolygon
+- **Error Handling:** Graceful fallback to original error if auto-fix completely fails
+**User Experience:**
+- **Automatic:** No manual vertex editing required
+- **Choice:** User can accept or reject the auto-fix
+- **Visual Feedback:** Clear dialog explaining what happened
+- **Workflow:** Seamless integration with existing polygon drawing
+**Files Modified:**
+- `app.py` - Added fix_self_intersections() function
+- `app.py` - Enhanced polygon validation with auto-fix logic
+- `app.py` - Added shapely.ops.unary_union import for advanced operations
+
+## 2025-08-20 20:00 UTC - Added ESC Key to Cancel Polygon Drawing
+**Description:** Added ESC key functionality to cancel polygon drawing in editing mode
+**User Request:** "podczas rysowania polygon dodaj opcje wciskania przyscisku ESC w editing mode zeby anulowac rysowanie polygon"
+**Implementation:**
+- Added `keyPressEvent()` handler to ViewportWidget
+- Added `setFocusPolicy(QtCore.Qt.StrongFocus)` to enable keyboard events
+- ESC key cancels current polygon/shape drawing and returns to drawing mode
+**Behavior:**
+1. **Polygon Editing:** ESC clears `current_contour` array, cancels partial polygon
+2. **Geometric Shape Editing:** ESC resets `shape_start_point`, cancels shape preview
+3. **Mode Update:** Automatically updates status bar from "📝 Editing [Shape]" back to "✏️ Drawing Mode"
+4. **Visual Feedback:** Red border disappears, returns to gold border
+**Technical Implementation:**
+```python
+def keyPressEvent(self, event):
+    if event.key() == QtCore.Qt.Key_Escape:
+        if self.is_in_shape_editing_mode():
+            if self.contour_mode == 'polygon':
+                self.current_contour = []
+            elif self.contour_mode in ['circle', 'ellipse', 'rectangle']:
+                self.shape_start_point = None
+                self.shape_current_point = None
+            self.main_window.update_mode_label()
+            self.update()
+```
+**User Experience:**
+- **Mistake Recovery:** Easy way to cancel accidentally started shapes
+- **Workflow Flexibility:** Quick escape from editing without completing shape
+- **Consistent Behavior:** Works for all shape types (polygon, circle, rectangle, ellipse)
+- **Visual Consistency:** Properly updates both visual borders and status bar
+**Files Modified:**
+- `app.py` - Added keyPressEvent handler with ESC key logic
+- `app.py` - Added StrongFocus policy for keyboard event reception
+
+## 2025-08-20 19:55 UTC - Fixed Editing Mode Status Bar Updates
+**Description:** Fixed mode label not updating to show editing mode during contour drawing
+**User Request:** "editing mode nie pokazuje sie na task bar podczas rysownia kontorow"
+**Root Problem:** Mode label wasn't updated when transitioning into and out of editing mode
+**Solution - Added update_mode_label() calls at all editing mode transition points:**
+1. **Enter Editing Mode:**
+   - When first point added to polygon: `self.current_contour.append(new_pt)`
+   - When geometric shape started: `self.shape_start_point = QtCore.QPointF(...)`
+2. **Exit Editing Mode:**
+   - When polygon completed: `self.current_contour = []`
+   - When geometric shape finished: `self.shape_start_point = None`
+   - When switching away from add_contour tool: `set_active_tool()`
+**Transition Points Updated:**
+- **Polygon Start:** First click adds point → "📝 Editing Polygon"
+- **Shape Start:** First click sets start point → "📝 Editing Circle/Rectangle/Ellipse"
+- **Completion:** Shape finished → back to "✏️ Drawing Mode" or other mode
+- **Tool Switch:** Changing tools → appropriate mode label
+**Technical Implementation:**
+```python
+# Enter editing mode
+self.current_contour.append(new_pt)
+if hasattr(self, 'main_window') and self.main_window:
+    self.main_window.update_mode_label()
+
+# Exit editing mode  
+self.current_contour = []
+if hasattr(self, 'main_window') and self.main_window:
+    self.main_window.update_mode_label()
+```
+**Result:** Status bar now correctly shows "📝 Editing [Shape]" immediately when drawing starts and updates on completion
+**Files Modified:**
+- `app.py` - Added update_mode_label() calls in mousePressEvent for editing mode entry
+- `app.py` - Added update_mode_label() calls in completion and exit paths
+
+## 2025-08-20 19:50 UTC - Added Visual Editing Mode Indicators
+**Description:** Added distinct visual indicators for active editing mode when drawing shapes
+**User Request:** "dodaj edditig mode jesli rysujesz cos i jestes w trakcie rysowania"
+**New Visual States:**
+1. **🟡 Drawing Mode:** Gold border (1px) - ready to draw, tools selected but not actively editing
+2. **🔴 Editing Mode:** Red border (2px, thicker) - actively drawing/editing a shape in progress
+3. **Status Labels:** Mode labels already distinguish between "Drawing Mode" and "Editing [Shape]"
+**Implementation:**
+- **Gold Border:** Shows when `is_in_drawing_mode() and not is_in_shape_editing_mode()`
+- **Red Border:** Shows when `is_in_shape_editing_mode()` (polygon with points, shapes with start point)
+- **Loupe Behavior:**
+  - Drawing Mode: Appears only when cursor over image area
+  - Editing Mode: Always visible with fallback positioning for continuous precision
+**Visual Hierarchy:**
+- **Ready State:** Gold border indicates available drawing area
+- **Active State:** Red border (thicker, more prominent) indicates active editing session
+- **Clear Distinction:** Never both borders at same time - mutually exclusive states
+**Technical Details:**
+```python
+# Drawing mode (ready to draw)
+if (self.is_in_drawing_mode() and not self.is_in_shape_editing_mode()):
+    gold_pen = QtGui.QPen(QtGui.QColor(255, 215, 0), 1)
+    
+# Editing mode (actively drawing)
+if self.is_in_shape_editing_mode():
+    red_pen = QtGui.QPen(QtGui.QColor(255, 80, 80), 2)
+```
+**Result:** Clear visual feedback for different interaction states - users always know if they're ready to draw or actively editing
+**Files Modified:**
+- `app.py` - Added red border rendering for editing mode
+- `app.py` - Enhanced loupe fallback positioning for editing mode
+
+## 2025-08-20 19:45 UTC - Smart Loupe Visibility in Drawing Mode
+**Description:** Made loupe appear only when cursor is inside gold region (image area) in drawing mode
+**User Request:** "ok mamy super suikces :) teraz tylko poprawka ze jesli kursor w drawing mode jest poza zlotym regionem to lupa znika jak jest wewnatrz to jest widoczna"
+**Behavior Refinement:** 
+- **Gold Border:** Always visible in drawing mode (unchanged)
+- **Loupe:** Now appears/disappears based on cursor position relative to image area
+**Logic Change:**
+- **Before:** Loupe always visible in drawing mode regardless of cursor position
+- **After:** Loupe visible only when cursor is inside gold region (over image area)
+**Implementation:**
+- Modified `show_loupe_drawing` condition to include `is_point_over_image(self._last_mouse_pos)`
+- Removed fallback positioning logic since loupe only shows when cursor over image
+- Simplified loupe position logic to use actual mouse position only
+**Technical Details:**
+```python
+show_loupe_drawing = (self.is_in_drawing_mode() and 
+                     self._last_mouse_pos and 
+                     self.is_point_over_image(self._last_mouse_pos))
+```
+**Result:** Perfect user experience - gold border shows drawing mode boundaries, loupe appears only when cursor is in active work area
+**Files Modified:**
+- `app.py` - Updated loupe visibility conditions for smart show/hide behavior
+- `app.py` - Simplified loupe positioning logic
+
+## 2025-08-20 19:40 UTC - Fixed Drawing Mode Interactive Loupe and Gold Border
+**Description:** Made loupe responsive to cursor movement and gold border always visible in drawing mode
+**User Request:** "niestety nie w drawing mode automatycznie powinna byc ramka i autmatycznie aktywna lupa pokazujaca co jest pod kursorem jesli jest nad oszarem roboczym czyli w ramce ! a teraz tak nie jest obraz jest nie aktywny w lupie nie reaguje na ruch kursora muszki"
+**Problems Fixed:**
+1. **Gold Border:** Was only shown when cursor over image, now always visible in drawing mode
+2. **Loupe Responsiveness:** Wasn't updating on mouse movement, now tracks cursor in real-time
+3. **Interactive Display:** Loupe wasn't showing content under cursor position
+**Solution:**
+1. **Always Show Gold Border:** Removed `is_point_over_image()` condition from gold border logic
+2. **Real-time Updates:** Added `self.update()` call in mouseMoveEvent for drawing mode without active contours
+3. **Cursor Tracking:** Loupe now uses actual `_last_mouse_pos` instead of fallback when available
+**Behavior Changes:**
+- **Before:** Gold border only when cursor over image, loupe static/unresponsive
+- **After:** Gold border always visible in drawing mode, loupe follows cursor and shows live content
+- **Responsiveness:** Every mouse movement triggers screen update for smooth loupe tracking
+**Technical Implementation:**
+- Gold border: `if (self.is_in_drawing_mode() and not self.is_in_shape_editing_mode())`
+- Loupe updates: `else: self.update(); return` in mouseMoveEvent for drawing mode
+- Position priority: Uses `_last_mouse_pos` when available, fallback to image center only when needed
+**Result:** Drawing mode now provides immediate visual feedback with gold border and responsive loupe showing precise cursor content
+**Files Modified:**
+- `app.py` - Simplified gold border conditions for always-on display
+- `app.py` - Enhanced mouseMoveEvent to update loupe position in real-time
+
+## 2025-08-20 19:35 UTC - Fixed Loupe Content Display in Drawing Mode
+**Description:** Fixed loupe showing empty/black content when positioned outside image area
+**User Request:** "ok teraz lup sie pojawia ale nie jest aktywna nie widac obrazu pod nia"
+**Root Problem:** Fallback loupe position (widget center) was not aligned with actual image position
+**Solution:**
+1. **Smart Image Center:** When no mouse position, use center of visible image area instead of widget center
+2. **Fallback Content Logic:** When loupe position is outside image bounds, automatically show center of image
+3. **Coordinate Calculation:** Uses `_offset` and `_zoom` to find actual image center in widget coordinates
+**Behavior Changes:**
+- **Before:** Loupe at widget center often showed black (no image content)
+- **After:** Loupe always shows meaningful image content, even without mouse movement
+- **Fallback:** If position outside image, automatically shows image center content
+**Technical Details:**
+- Uses `img_center_x = self._offset.x() + (self._pixmap.width() * self._zoom) / 2` for proper positioning
+- Added fallback logic: if `actual_rect.isEmpty()`, recalculate with image center coordinates
+**Result:** Drawing mode loupe now consistently shows useful image content for precise contour placement
+**Files Modified:**
+- `app.py` - Enhanced loupe position calculation with image center logic
+- `app.py` - Added fallback content display when position outside image bounds
+
+## 2025-08-20 19:30 UTC - Enhanced Loupe Always Visible in Drawing Mode
+**Description:** Fixed loupe to be always visible in drawing mode as requested by user
+**User Request:** "dalej nie pojawia sie lupa !!! w drawing mode nawe dopiero jak klikne ... a powinna byc zawsze w drawing mode"
+**Root Problem:** Loupe logic required mouse position and cursor over image to show in drawing mode
+**Comprehensive Solution:**
+1. **Removed Position Requirements:** Drawing mode loupe no longer requires `_last_mouse_pos` or `is_point_over_image()`
+2. **Default Position Fallback:** When no mouse position available, uses center of widget as loupe position
+3. **Added enterEvent:** Ensures mouse position is captured when cursor enters widget
+4. **Unified Position Logic:** Uses `loupe_pos` variable that defaults to center when needed
+**Behavior Changes:**
+- **Before:** Loupe only in drawing mode when mouse moved and over image
+- **After:** Loupe always visible immediately when drawing mode activated
+- **Positioning:** Defaults to widget center if no mouse position, tracks mouse when available
+**Result:** Drawing mode now consistently shows loupe for precise contour placement
+**Files Modified:**
+- `app.py` - Simplified drawing mode loupe conditions 
+- `app.py` - Added enterEvent for mouse position initialization
+- `app.py` - Added fallback loupe positioning logic
+
+## 2025-08-20 19:25 UTC - Fixed Loupe Visibility in Drawing Mode
+**Description:** Fixed loupe not appearing in drawing mode as requested by user
+**User Request:** "jak jest drewing mode to nie ma lupy a powinna byc"
+**Problem:** Drawing mode loupe logic required `not self.is_in_shape_editing_mode()` which prevented loupe from showing
+**Solution:** Removed the shape editing exclusion condition from drawing mode loupe logic
+**Behavior Change:**
+- **Before:** Loupe only showed in drawing mode when NOT actively editing shapes
+- **After:** Loupe shows in drawing mode whenever cursor is over image area (always when drawing mode active)
+**Result:** Loupe now consistently appears in drawing mode, providing better precision for contour placement
+**Files Modified:**
+- `app.py` - Simplified `show_loupe_drawing` condition to always show when in drawing mode over image
+
+## 2025-08-20 19:20 UTC - Status Bar Mode Labels Implementation
+**Description:** Added comprehensive real-time mode indicators to application status bar
+**User Request:** "przy zmianie trybu dodaj odpowiednia etykietye na taskbar aplikacji po prawej stronie"
+**Implementation:**
+- Added `mode_label` as permanent QLabel widget on right side of status bar
+- Created `update_mode_label()` function with color-coded mode detection:
+  - 🖊️ **Shape Editing Mode** (Green): When actively editing contours/shapes
+  - ✏️ **Drawing Mode** (Blue): When add-contour tools are selected but not editing  
+  - 📏 **Set Size Mode** (Orange): When measurement tool is active
+  - 🔄 **Rectify Mode** (Purple): When rectification tool is active
+  - 👁️ **View Mode** (Gray): Default viewing state
+**Integration Points:**
+- `set_active_tool()` function automatically calls `update_mode_label()` on tool changes
+- `set_contour_mode()` function calls `update_mode_label()` on mode changes  
+- Connected through `main_window` reference in ViewportWidget
+**Benefits:**
+- Clear visual feedback of current application state
+- Color coding for quick recognition
+- Emoji icons for enhanced visual distinction
+- Real-time updates during tool switching
+**Files Modified:**
+- `app.py` - Added mode_label widget to status bar initialization
+- `app.py` - Implemented update_mode_label() with comprehensive state detection
+- `app.py` - Integrated update calls in set_active_tool() and set_contour_mode()
+
+## 2025-08-20 19:00 UTC - Defined Drawing Mode vs Shape Editing Mode Logic
+**Description:** Clarified and implemented distinct states for better user experience
+**New State Definitions:**
+- **Drawing Mode** (`is_in_drawing_mode()`): When Add Contour tool is active and shape tools are available
+- **Shape Editing Mode** (`is_in_shape_editing_mode()`): When actively creating/editing a specific shape
+**Behavior Changes:**
+- **Gold border**: Shows only in drawing mode when hovering over image (not during editing)
+- **Loupe visibility**: 
+  - Drawing mode: appears when over image, disappears when editing starts
+  - Shape editing mode: always visible during active editing
+  - Provides clear distinction between browsing and editing states
+**Benefits:**
+- Clear visual feedback for different interaction states
+- Reduced clutter when not needed
+- Better understanding of when tools are active vs when editing
+**Files Modified:**
+- `app.py` - Added helper functions `is_in_drawing_mode()` and `is_in_shape_editing_mode()`
+- `app.py` - Updated loupe and border logic to use new state definitions
+- **User Experience:** Clear distinction between ready-to-draw and actively-editing states
+
+## 2025-08-20 18:55 UTC - Added Debug Gold Border for Image Hover Detection
+**Description:** Added visual debug indicator to understand cursor detection over image area
+**Feature:** Gold 1px border appears around image when:
+- Contour drawing mode is active ('Add Contour')
+- Cursor is positioned over the image area
+- Used for debugging loupe activation timing
+**Purpose:** Help understand when `is_point_over_image()` detection is working
+**Visual:** Bright gold border (RGB: 255, 215, 0) with 1px width around image edges
+**Files Modified:**
+- `app.py` - Added debug gold border rendering in paintEvent after main image drawing
+- **Developer Experience:** Clear visual feedback for image area detection debugging
+
+## 2025-08-20 18:50 UTC - Smart Loupe Activation on Image Hover in Contour Mode
+**Description:** Enhanced loupe to appear when hovering over image area in contour drawing mode
+**Behavior:** Loupe now activates intelligently based on cursor position:
+- **Over image area** - loupe appears for precise work
+- **Outside image area** - loupe hidden to avoid clutter
+- **Maintains existing behavior** for other modes (Set Size, handle dragging, measuring)
+**Benefits:**
+- Reduces visual clutter when cursor is outside work area
+- Provides immediate precision feedback when over image
+- More intuitive user experience with contextual assistance
+**Files Modified:**
+- `app.py` - Added `show_loupe_contour` condition using `is_point_over_image()` check
+- **User Experience:** Loupe intelligently appears only when needed for precision work over image
+
+## 2025-08-20 18:45 UTC - Loupe Always Visible in Contour Drawing Mode
+**Description:** Modified loupe visibility to always show when contour drawing mode is active
+**Change:** Loupe now appears whenever 'Add Contour' tool is selected, not only during active drawing
+**Benefits:**
+- Better precision when positioning initial clicks for contours
+- Consistent visual feedback when contour mode is active
+- Improved user experience for detailed contour work
+**Files Modified:**
+- `app.py` - Simplified loupe condition from `(self.active_tool == 'add_contour' and (self.current_contour or self.shape_start_point is not None))` to `(self.active_tool == 'add_contour')`
+- **User Experience:** Loupe provides continuous magnification assistance in contour drawing mode
+
+## 2025-08-20 18:40 UTC - Fixed Loupe with Virtual Margin System
+**Description:** Implemented virtual margin system for consistent loupe behavior across entire image
+**Problem:** Crosshair positioning was inconsistent near image edges due to clipping calculations
+**Solution:** 
+- Create virtual expanded source rect with black margins around cursor position
+- Always use full-size expanded pixmap for consistent loupe dimensions
+- Crosshair always centered as cursor is always centered in virtual expanded area
+- Eliminates edge-case calculations and ensures perfect alignment
+**Files Modified:**
+- `app.py` - Implemented virtual margin system with expanded pixmap approach
+- **User Experience:** Consistent loupe behavior and crosshair alignment everywhere on image
+
+## 2025-08-20 18:35 UTC - Fixed Loupe Crosshair Alignment
+**Description:** Fixed crosshair misalignment in loupe - now accurately points to cursor position
+**Problem:** Crosshair was always drawn at loupe center instead of actual cursor position in magnified view
+**Solution:** 
+- Calculate crosshair position based on exact cursor coordinates in source image
+- Account for magnification offset and clipping when positioning crosshair
+- Only show crosshair when cursor position is visible within loupe bounds
+**Files Modified:**
+- `app.py` - Enhanced crosshair positioning logic with accurate coordinate mapping
+- **User Experience:** Crosshair now precisely indicates cursor position in magnified view
+
+## 2025-08-20 18:30 UTC - Fixed Loupe Deformation at Image Edges
+**Description:** Fixed loupe shape distortion and misaligned targeting when cursor is near image edges
+**Problem:** Loupe was using KeepAspectRatio scaling which caused deformation when source rectangle was clipped at edges
+**Solution:** 
+- Fixed loupe size regardless of source rectangle clipping
+- Create properly centered content with black padding for missing areas
+- Maintained precise crosshair targeting at cursor position
+**Files Modified:**
+- `app.py` - Enhanced loupe rendering with fixed dimensions and proper content centering
+- **User Experience:** Loupe maintains consistent circular shape and accurate targeting at all cursor positions
+
+## 2025-01-19 23:48 UTC - Enhanced PyInstaller OpenGL Bundling  
+**Description:** Enhanced PyInstaller configuration with comprehensive OpenGL library collection
+**Files Modified:**
+- Build command enhanced with --collect-all=OpenGL for complete module bundling
+- Added additional hidden imports: OpenGL.arrays.vbo, OpenGL.GL.shaders, OpenGL.platform, OpenGL.platform.win32
+- Added --copy-metadata=PyOpenGL for metadata preservation
+- **User Experience:** EXE builds now include maximum OpenGL library coverage for compatibility
+
 ## 2025-01-19 23:24 UTC - Updated OpenGL Messages for EXE Builds
 **Description:** Updated OpenGL fallback messages to be appropriate for EXE builds with bundled PyOpenGL
 **Files Modified:**
