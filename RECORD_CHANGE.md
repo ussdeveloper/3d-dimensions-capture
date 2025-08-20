@@ -1,5 +1,138 @@
 # Change Record
 
+## 2025-08-20 21:00 UTC - Fixed Layer UI and Enhanced Geometric Shape Editing UX
+**Description:** Fixed layer label colors, removed click-to-edit, and enhanced loupe behavior for geometric shapes
+**User Request:** "poprawki po stworzniu nowego konturu labelka powinna byc nie czarna na layers!, edycja konturu powinna byc mozliwa dopiero po kliknieciu na ikonke edycji w liscie konturu nie podczas klikania na labelke podczas przesuwania konturu lupa powinna pokazywac dla kola i elipsy miejsce srodka konturu (tam gdzie jest x)"
+**Implementation:**
+- Fixed layer label default color to light gray instead of black
+- Removed layer selection on click - only Edit button triggers editing
+- Enhanced loupe positioning for geometric shape dragging
+**Behavior:**
+1. **Layer Label Colors:**
+   - **New behavior:** Default light gray (#EEE) - consistent with UI theme
+   - **Previous:** Black text which was inconsistent with dark theme
+2. **Edit Trigger Control:**
+   - **Edit button only:** Blue pencil (✏) is now the only way to start editing
+   - **Click on label:** No longer triggers editing - safer interaction
+   - **Intentional editing:** User must explicitly choose to edit
+3. **Enhanced Loupe for Geometric Shapes:**
+   - **Circle/Ellipse dragging:** Loupe shows center position (where X crosshair is)
+   - **Visual feedback:** User sees exact center location during whole-shape movement
+   - **Precise positioning:** Loupe content corresponds to geometric center
+**Technical Implementation:**
+- **Label Color Fix:**
+  - Changed default from `color: black !important` to `color: #EEE !important`
+  - Consistent with existing selected/unselected state styling
+- **Interaction Control:**
+  - Removed `layer_widget.mousePressEvent = lambda event, idx=layer_index: self.select_layer(idx)`
+  - Only Edit button (`self.edit_btn.clicked.connect(self.edit_layer)`) triggers editing
+- **Smart Loupe Positioning:**
+  - Added detection for `self.dragging_contour` state with geometric shapes
+  - Override `loupe_pos = self.image_to_widget(center)` when dragging circles/ellipses
+  - Maintains normal cursor-following for other operations
+**User Experience:**
+- **Consistent UI:** All layer labels now use unified color scheme
+- **Safer interactions:** Accidental clicks on labels don't trigger unwanted editing
+- **Better feedback:** Loupe shows meaningful position during geometric shape movement
+- **Clear intent:** Edit button provides obvious entry point for editing
+**Files Modified:**
+- `app.py` - Changed LayerItemWidget default label color to #EEE
+- `app.py` - Removed mousePressEvent assignment for layer selection
+- `app.py` - Added special loupe positioning for geometric shape dragging
+
+## 2025-08-20 20:45 UTC - Added Specialized Geometric Shape Editing
+**Description:** Enhanced contour editing with specialized handles for circles and ellipses, plus dedicated edit buttons
+**User Request:** "elipsa i kolo powinno miec tylko jeden punkt edycji promien i powinna miec zaznaczony srodek jako jak maly celownik x elipsa powinna miec dwa punkty edycji dluzszy i krotszy promien [...] dodaj tam jeszcze jeden przysik kolo oczka po lewej przy kazdym elemncie countur z ikonka edit"
+**Implementation:**
+- Added contour type tracking for specialized editing
+- Implemented geometric center and radius data storage
+- Created specialized handle rendering for circles/ellipses
+- Added dedicated Edit button (✏) in layer panel
+- Removed auto-selection of new objects
+**Behavior:**
+1. **Circle Editing:**
+   - **Center Handle:** Crosshair (X) at center - drag to move entire circle
+   - **Radius Handle:** Single blue circle - drag to resize radius
+   - **Real-time updates:** Circle regenerated during radius changes
+2. **Ellipse Editing:**
+   - **Center Handle:** Crosshair (X) at center - drag to move entire ellipse
+   - **RX Handle:** Horizontal radius control (drag horizontally)
+   - **RY Handle:** Vertical radius control (drag vertically)
+   - **Independent control:** Each axis can be resized separately
+3. **Polygon/Rectangle:** Traditional vertex handles (unchanged)
+4. **Layer Panel Enhancement:**
+   - **Edit Button:** Blue pencil icon (✏) next to eye icon
+   - **Manual Selection:** Objects no longer auto-selected after creation
+   - **Click to Edit:** User must explicitly click Edit button or layer name
+**Technical Implementation:**
+- **Data Storage:**
+  - `contour_types[]` - tracks 'polygon', 'circle', 'ellipse', 'rectangle'
+  - `geometric_centers[]` - stores center points for circles/ellipses
+  - `geometric_radii[]` - stores radius data {'radius': r} or {'rx': rx, 'ry': ry}
+- **Handle Generation:**
+  - Circle: center (index 0) + radius point (index 1)
+  - Ellipse: center (index 0) + RX point (index 1) + RY point (index 2)
+  - Polygon: vertex handles (unchanged)
+- **Specialized Rendering:**
+  - Center: White crosshair (X) instead of circle
+  - Radius handles: Standard blue circles
+  - Active handle: Gold highlighting during drag
+- **Smart Regeneration:**
+  - Geometric shapes fully regenerated on radius changes
+  - Maintains proper mathematical proportions
+  - Preserves contour point density
+**User Experience:**
+- **Intuitive Controls:** Familiar center + radius paradigm
+- **Visual Clarity:** Crosshair clearly indicates center vs control points
+- **Precise Editing:** Mathematical accuracy for geometric shapes
+- **Workflow Improvement:** Edit button provides clear entry point
+- **Non-intrusive:** New objects don't immediately enter edit mode
+**Files Modified:**
+- `app.py` - Added contour type tracking and geometric data storage
+- `app.py` - Enhanced update_editing_handles() for specialized shapes
+- `app.py` - Added specialized handle rendering with crosshair centers
+- `app.py` - Modified mouse handling for geometric shape editing
+- `app.py` - Added Edit button to LayerItemWidget
+- `app.py` - Removed auto-selection of new layers
+
+## 2025-08-20 20:30 UTC - Added Interactive Contour Editing
+**Description:** Added interactive contour editing with vertex handles and drag-to-move functionality
+**User Request:** "chcialbym dodac mozliwosc edycji konturów jak zaznaczam kontur na layer to wtedy kontur powinien miec kropki edycyjne gotowe do przesuwania jesli najezdzam na body konturu [...] to moze przemieszczac caly kontur"
+**Implementation:**
+- Added vertex editing handles on selected contours
+- Added whole contour dragging functionality  
+- Added always-on-top rendering for selected contours
+- Integrated editing mode with layer selection
+**Behavior:**
+1. **Layer Selection Triggers Editing:** When layer is selected, contour enters editing mode
+2. **Vertex Handles:** Blue circles appear on all vertices of selected contour
+3. **Vertex Dragging:** Click and drag handle to move individual vertex
+4. **Contour Dragging:** Click on contour body (not handle) to move entire contour
+5. **Visual Feedback:** Selected contour rendered with thick blue outline on top of all others
+6. **Exit Editing:** Click outside contour or select different layer to exit editing mode
+**Technical Implementation:**
+- **State Management:**
+  - `editing_contour_index` - index of currently edited contour
+  - `dragging_vertex_index` - index of vertex being dragged
+  - `dragging_contour` - flag for whole contour dragging
+  - `contour_edit_handles` - cached handle positions
+- **Handle Rendering:** White-outlined blue circles (8px diameter)
+- **Hit Detection:** `get_handle_at_pos()` for vertex handles, `is_point_in_contour()` for body
+- **Coordinate Conversion:** `widget_to_image_delta()` for precise movement translation
+- **Always On Top:** Selected contour re-rendered after all others with thicker outline
+**User Experience:**
+- **Intuitive:** Familiar click-and-drag interface
+- **Visual Clarity:** Clear distinction between vertex handles and contour body
+- **Precise Control:** Direct vertex manipulation for fine adjustments
+- **Bulk Operations:** Whole contour movement for repositioning
+- **Seamless Integration:** Editing triggered automatically by layer selection
+**Files Modified:**
+- `app.py` - Added contour editing state variables and handle management
+- `app.py` - Added vertex handle rendering and always-on-top selected contour
+- `app.py` - Added mouse event handling for editing (press/move/release)
+- `app.py` - Added helper functions for hit detection and coordinate conversion
+- `app.py` - Modified layer selection to trigger editing mode
+
 ## 2025-08-20 20:15 UTC - Added Automatic Self-Intersection Fixing
 **Description:** Added automatic detection and fixing of self-intersecting polygons
 **User Request:** "czy mozesz zrobic tak ze jak sie pojawiaja self intersections to automatycznie tworzysz obiekt"

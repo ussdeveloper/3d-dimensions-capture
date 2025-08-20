@@ -83,9 +83,16 @@ class LayerItemWidget(QtWidgets.QWidget):
         self.hide_btn.setStyleSheet("QPushButton { background-color: #4CAF50; color: white; border: none; border-radius: 3px; font-size: 12px; } QPushButton:hover { background-color: #45a049; }")
         self.hide_btn.clicked.connect(self.toggle_visibility)
         
+        # Edit button
+        self.edit_btn = QtWidgets.QPushButton("✏")  # Pencil icon
+        self.edit_btn.setFixedSize(20, 20)
+        self.edit_btn.setToolTip("Edit contour")
+        self.edit_btn.setStyleSheet("QPushButton { background-color: #2196F3; color: white; border: none; border-radius: 3px; font-size: 12px; } QPushButton:hover { background-color: #1976D2; }")
+        self.edit_btn.clicked.connect(self.edit_layer)
+        
         # Layer name
         self.name_label = QtWidgets.QLabel(layer_name)
-        self.name_label.setStyleSheet("QLabel { background: transparent; color: black !important; font-weight: normal; }")  # Default black text
+        self.name_label.setStyleSheet("QLabel { background: transparent; color: #EEE !important; font-weight: normal; }")  # Default light gray text
         
         # Delete button
         self.delete_btn = QtWidgets.QPushButton("🗑")
@@ -94,6 +101,7 @@ class LayerItemWidget(QtWidgets.QWidget):
         self.delete_btn.clicked.connect(self.delete_layer)
         
         layout.addWidget(self.hide_btn)
+        layout.addWidget(self.edit_btn)
         layout.addWidget(self.name_label, 1)  # Stretch
         layout.addWidget(self.delete_btn)
         
@@ -118,6 +126,12 @@ class LayerItemWidget(QtWidgets.QWidget):
         main_window = self.window()
         if hasattr(main_window, 'layer_visibility_changed'):
             main_window.layer_visibility_changed(self.layer_index, self.is_hidden)
+            
+    def edit_layer(self):
+        # Select and start editing this layer
+        main_window = self.window()
+        if hasattr(main_window, 'layers_panel'):
+            main_window.layers_panel.select_layer(self.layer_index)
             
     def delete_layer(self):
         # Notify parent
@@ -180,11 +194,12 @@ class LayersPanel(QtWidgets.QWidget):
         # Insert before stretch
         self.layers_layout.insertWidget(self.layers_layout.count() - 1, layer_widget)
         
-        # Make clickable for selection
-        layer_widget.mousePressEvent = lambda event, idx=layer_index: self.select_layer(idx)
+        # Remove clickable selection - only Edit button should start editing
+        # layer_widget.mousePressEvent = lambda event, idx=layer_index: self.select_layer(idx)
         
         self.layer_widgets.append(layer_widget)
-        self.select_layer(layer_index)  # Auto-select new layer
+        # Remove auto-selection - user must click to edit
+        # self.select_layer(layer_index)  # Auto-select new layer
         
         return layer_widget
         
@@ -198,9 +213,14 @@ class LayersPanel(QtWidgets.QWidget):
         if 0 <= layer_index < len(self.layer_widgets):
             self.layer_widgets[layer_index].set_selected(True)
             
-        # Notify viewport for blue highlighting
+        # Notify viewport for blue highlighting and enable contour editing
         main_window = self.window()
         if hasattr(main_window, 'viewport'):
+            # Enable contour editing for the selected layer
+            if 0 <= layer_index < len(main_window.viewport.contours):
+                main_window.viewport.set_editing_contour(layer_index)
+            else:
+                main_window.viewport.clear_editing_contour()
             main_window.viewport.update()
             
     def get_selected_layer(self):
@@ -317,6 +337,19 @@ class ViewportWidget(QtWidgets.QWidget):
         self.contours = []
         self.current_contour = []
 
+        # contour editing
+        self.editing_contour_index = -1  # Index of contour being edited (-1 = none)
+        self.dragging_vertex_index = -1  # Index of vertex being dragged (-1 = none)
+        self.dragging_contour = False    # True when dragging entire contour
+        self.drag_start_pos = None       # Starting position for contour drag
+        self.contour_edit_handles = []   # List of handle positions for selected contour
+        self.handle_size = 8             # Size of edit handles
+        
+        # Special handles for geometric shapes
+        self.contour_types = []          # Track type of each contour: 'polygon', 'circle', 'ellipse', 'rectangle'
+        self.geometric_centers = []      # Store centers for circles/ellipses
+        self.geometric_radii = []        # Store radii data for circles/ellipses
+
         self.active_tool = None
         self.contour_mode = 'polygon'  # 'polygon', 'circle', 'ellipse', 'rectangle'
         self.shape_start_point = None  # For geometric shapes
@@ -325,6 +358,102 @@ class ViewportWidget(QtWidgets.QWidget):
         self.setMouseTracking(True)
         self.setFocusPolicy(QtCore.Qt.StrongFocus)  # Enable keyboard events
         self._cursor_pos = None
+
+    def update_editing_handles(self):
+        """Update edit handles for the currently selected contour"""
+        self.contour_edit_handles = []
+        
+        if self.editing_contour_index < 0 or self.editing_contour_index >= len(self.contours):
+            return
+            
+        contour_type = self.contour_types[self.editing_contour_index] if self.editing_contour_index < len(self.contour_types) else 'polygon'
+        
+        if contour_type == 'circle':
+            # Circle: center + 1 radius handle
+            center = self.geometric_centers[self.editing_contour_index]
+            radius_data = self.geometric_radii[self.editing_contour_index]
+            
+            if center and radius_data:
+                center_widget = self.image_to_widget(center)
+                self.contour_edit_handles.append(center_widget)  # Center (index 0)
+                
+                # Radius handle (index 1)
+                radius = radius_data['radius']
+                radius_point = QtCore.QPointF(center.x() + radius, center.y())
+                radius_widget = self.image_to_widget(radius_point)
+                self.contour_edit_handles.append(radius_widget)
+                
+        elif contour_type == 'ellipse':
+            # Ellipse: center + 2 radius handles
+            center = self.geometric_centers[self.editing_contour_index]
+            radius_data = self.geometric_radii[self.editing_contour_index]
+            
+            if center and radius_data:
+                center_widget = self.image_to_widget(center)
+                self.contour_edit_handles.append(center_widget)  # Center (index 0)
+                
+                # RX handle (index 1)
+                rx = radius_data['rx']
+                rx_point = QtCore.QPointF(center.x() + rx, center.y())
+                rx_widget = self.image_to_widget(rx_point)
+                self.contour_edit_handles.append(rx_widget)
+                
+                # RY handle (index 2)
+                ry = radius_data['ry']
+                ry_point = QtCore.QPointF(center.x(), center.y() + ry)
+                ry_widget = self.image_to_widget(ry_point)
+                self.contour_edit_handles.append(ry_widget)
+        else:
+            # Regular polygon/rectangle: vertex handles
+            contour = self.contours[self.editing_contour_index]
+            for point in contour:
+                widget_pt = self.image_to_widget(point)
+                self.contour_edit_handles.append(widget_pt)
+
+    def set_editing_contour(self, contour_index):
+        """Set which contour is being edited"""
+        self.editing_contour_index = contour_index
+        self.update_editing_handles()
+        self.update()
+
+    def get_handle_at_pos(self, pos):
+        """Check if mouse position is over any edit handle. Returns handle index or -1."""
+        if (self.editing_contour_index < 0 or 
+            not self.contour_edit_handles):
+            return -1
+            
+        for i, handle_pos in enumerate(self.contour_edit_handles):
+            dist = QtCore.QLineF(pos, handle_pos).length()
+            if dist <= self.handle_size:
+                return i
+        return -1
+
+    def widget_to_image_delta(self, delta_widget):
+        """Convert a delta (movement) from widget coordinates to image coordinates"""
+        return QtCore.QPointF(delta_widget.x() / self._zoom, delta_widget.y() / self._zoom)
+
+    def is_point_in_contour(self, pos):
+        """Check if point is inside the currently edited contour (for whole contour dragging)"""
+        if (self.editing_contour_index < 0 or 
+            self.editing_contour_index >= len(self.contours)):
+            return False
+            
+        # Convert position to image coordinates
+        img_pos = self.widget_to_image(pos)
+        contour = self.contours[self.editing_contour_index]
+        
+        # Simple point-in-polygon test using Qt
+        pts = [self.image_to_widget(q) for q in contour]
+        poly = QtGui.QPolygonF([QtCore.QPointF(pt.x(), pt.y()) for pt in pts])
+        return poly.containsPoint(pos, QtCore.Qt.OddEvenFill)
+
+    def clear_editing_contour(self):
+        """Clear contour editing mode"""
+        self.editing_contour_index = -1
+        self.contour_edit_handles = []
+        self.dragging_vertex_index = -1
+        self.dragging_contour = False
+        self.update()
 
     def load_image(self, qimg: QtGui.QImage):
         self._pixmap = QtGui.QPixmap.fromImage(qimg)
@@ -412,6 +541,61 @@ class ViewportWidget(QtWidgets.QWidget):
                 poly = QtGui.QPolygonF([QtCore.QPointF(pt.x(), pt.y()) for pt in pts])
                 p.drawPolygon(poly)
 
+        # Render edit handles for selected contour (always on top)
+        if (self.editing_contour_index >= 0 and 
+            self.editing_contour_index < len(self.contours) and
+            self.contour_edit_handles):
+            
+            # Update handles in case zoom/pan changed
+            self.update_editing_handles()
+            
+            contour_type = self.contour_types[self.editing_contour_index] if self.editing_contour_index < len(self.contour_types) else 'polygon'
+            
+            # Draw edit handles
+            handle_pen = QtGui.QPen(QtGui.QColor(255, 255, 255), 2)
+            p.setPen(handle_pen)
+            
+            for i, handle_pos in enumerate(self.contour_edit_handles):
+                # Highlight currently dragged vertex
+                if i == self.dragging_vertex_index:
+                    p.setBrush(QtGui.QBrush(QtGui.QColor(255, 200, 0)))  # Gold for active
+                else:
+                    p.setBrush(QtGui.QBrush(QtGui.QColor(80, 160, 255)))  # Blue for normal
+                
+                # Special rendering for geometric shapes
+                if contour_type in ['circle', 'ellipse'] and i == 0:
+                    # Draw center as crosshair (X)
+                    p.setBrush(QtCore.Qt.NoBrush)
+                    crosshair_size = 6
+                    p.drawLine(
+                        handle_pos.x() - crosshair_size, handle_pos.y() - crosshair_size,
+                        handle_pos.x() + crosshair_size, handle_pos.y() + crosshair_size
+                    )
+                    p.drawLine(
+                        handle_pos.x() - crosshair_size, handle_pos.y() + crosshair_size,
+                        handle_pos.x() + crosshair_size, handle_pos.y() - crosshair_size
+                    )
+                else:
+                    # Regular handle as circle
+                    handle_rect = QtCore.QRectF(
+                        handle_pos.x() - self.handle_size/2,
+                        handle_pos.y() - self.handle_size/2,
+                        self.handle_size,
+                        self.handle_size
+                    )
+                    p.drawEllipse(handle_rect)
+            
+            # Draw the selected contour on top again to ensure visibility
+            if (self.editing_contour_index < len(self.contours)):
+                selected_contour = self.contours[self.editing_contour_index]
+                pen = QtGui.QPen(QtGui.QColor(80, 160, 255), 4)  # Thicker blue outline
+                brush = QtGui.QBrush(QtGui.QColor(80, 160, 255, 40))  # Semi-transparent fill
+                p.setPen(pen)
+                p.setBrush(brush)
+                pts = [self.image_to_widget(q) for q in selected_contour]
+                poly = QtGui.QPolygonF([QtCore.QPointF(pt.x(), pt.y()) for pt in pts])
+                p.drawPolygon(poly)
+
         # in-progress contour
         if self.current_contour:
             pen = QtGui.QPen(QtGui.QColor(80, 160, 200), 2, QtCore.Qt.DashLine)
@@ -469,6 +653,19 @@ class ViewportWidget(QtWidgets.QWidget):
         
         # For loupe positioning: use actual mouse position, with fallback for editing mode
         loupe_pos = self._last_mouse_pos
+        
+        # Special loupe positioning for geometric shape editing
+        if (self.dragging_contour and 
+            self.editing_contour_index >= 0 and 
+            self.editing_contour_index < len(self.contour_types)):
+            
+            contour_type = self.contour_types[self.editing_contour_index]
+            if contour_type in ['circle', 'ellipse'] and self.editing_contour_index < len(self.geometric_centers):
+                center = self.geometric_centers[self.editing_contour_index]
+                if center:
+                    # Show loupe at center position (where the X crosshair is)
+                    loupe_pos = self.image_to_widget(center)
+        
         if show_loupe_editing and not loupe_pos:
             # In editing mode, if no mouse position, use center of image area
             if self._pixmap:
@@ -697,6 +894,27 @@ class ViewportWidget(QtWidgets.QWidget):
             return
 
         if event.button() == QtCore.Qt.LeftButton:
+            # Handle contour editing mode
+            if self.editing_contour_index >= 0:
+                # Check if clicking on a vertex handle
+                handle_index = self.get_handle_at_pos(event.pos())
+                if handle_index >= 0:
+                    self.dragging_vertex_index = handle_index
+                    self.update()
+                    return
+                
+                # Check if clicking inside contour for whole contour dragging
+                if self.is_point_in_contour(event.pos()):
+                    self.dragging_contour = True
+                    self.drag_start_pos = event.pos()
+                    self.setCursor(QtCore.Qt.ClosedHandCursor)
+                    return
+                
+                # Click outside - exit editing mode
+                self.clear_editing_contour()
+                self.update()
+                return
+
             if self.active_tool == 'quad' and self.quad:
                 for i, q in enumerate(self.quad):
                     wpt = self.image_to_widget(q)
@@ -770,6 +988,12 @@ class ViewportWidget(QtWidgets.QWidget):
                                         if reply == QtWidgets.QMessageBox.Yes:
                                             # Use the fixed contour
                                             self.contours.append(fixed_contour)
+                                            
+                                            # Store contour type (polygon)
+                                            self.contour_types.append('polygon')
+                                            self.geometric_centers.append(None)
+                                            self.geometric_radii.append(None)
+                                            
                                             self.current_contour = []
                                             # Update mode label to exit editing mode
                                             if hasattr(self, 'main_window') and self.main_window:
@@ -814,6 +1038,12 @@ class ViewportWidget(QtWidgets.QWidget):
                                 return
 
                             self.contours.append(self.current_contour.copy())
+                            
+                            # Store contour type (polygon)
+                            self.contour_types.append('polygon')
+                            self.geometric_centers.append(None)
+                            self.geometric_radii.append(None)
+                            
                             self.current_contour = []
                             # Update mode label to exit editing mode
                             if hasattr(self, 'main_window') and self.main_window:
@@ -890,6 +1120,117 @@ class ViewportWidget(QtWidgets.QWidget):
         except Exception:
             self._cursor_pos = QtCore.QPointF(event.pos().x(), event.pos().y())
 
+        # Handle contour editing
+        if event.buttons() & QtCore.Qt.LeftButton:
+            # Dragging a vertex
+            if self.dragging_vertex_index >= 0:
+                if (self.editing_contour_index >= 0 and 
+                    self.editing_contour_index < len(self.contours)):
+                    
+                    img_pt = self.widget_to_image(event.pos())
+                    contour_type = self.contour_types[self.editing_contour_index] if self.editing_contour_index < len(self.contour_types) else 'polygon'
+                    
+                    if contour_type == 'circle':
+                        if self.dragging_vertex_index == 0:
+                            # Moving center - move entire circle
+                            old_center = self.geometric_centers[self.editing_contour_index]
+                            new_center = QtCore.QPointF(img_pt.x(), img_pt.y())
+                            delta = QtCore.QPointF(new_center.x() - old_center.x(), new_center.y() - old_center.y())
+                            
+                            # Update center
+                            self.geometric_centers[self.editing_contour_index] = new_center
+                            
+                            # Move all contour points
+                            for i, point in enumerate(self.contours[self.editing_contour_index]):
+                                self.contours[self.editing_contour_index][i] = QtCore.QPointF(point.x() + delta.x(), point.y() + delta.y())
+                        elif self.dragging_vertex_index == 1:
+                            # Moving radius handle - resize circle
+                            center = self.geometric_centers[self.editing_contour_index]
+                            dx = img_pt.x() - center.x()
+                            dy = img_pt.y() - center.y()
+                            new_radius = math.hypot(dx, dy)
+                            
+                            # Update radius data
+                            self.geometric_radii[self.editing_contour_index]['radius'] = new_radius
+                            
+                            # Regenerate circle contour
+                            radius_point = QtCore.QPointF(center.x() + new_radius, center.y())
+                            new_contour = self.generate_circle_contour(center, radius_point)
+                            self.contours[self.editing_contour_index] = new_contour
+                            
+                    elif contour_type == 'ellipse':
+                        center = self.geometric_centers[self.editing_contour_index]
+                        if self.dragging_vertex_index == 0:
+                            # Moving center - move entire ellipse
+                            new_center = QtCore.QPointF(img_pt.x(), img_pt.y())
+                            delta = QtCore.QPointF(new_center.x() - center.x(), new_center.y() - center.y())
+                            
+                            # Update center
+                            self.geometric_centers[self.editing_contour_index] = new_center
+                            
+                            # Move all contour points
+                            for i, point in enumerate(self.contours[self.editing_contour_index]):
+                                self.contours[self.editing_contour_index][i] = QtCore.QPointF(point.x() + delta.x(), point.y() + delta.y())
+                        elif self.dragging_vertex_index == 1:
+                            # Moving RX handle
+                            new_rx = abs(img_pt.x() - center.x())
+                            ry = self.geometric_radii[self.editing_contour_index]['ry']
+                            
+                            # Update radius data
+                            self.geometric_radii[self.editing_contour_index]['rx'] = new_rx
+                            
+                            # Regenerate ellipse
+                            end_point = QtCore.QPointF(center.x() + new_rx, center.y() + ry)
+                            new_contour = self.generate_ellipse_contour(center, end_point)
+                            self.contours[self.editing_contour_index] = new_contour
+                        elif self.dragging_vertex_index == 2:
+                            # Moving RY handle
+                            rx = self.geometric_radii[self.editing_contour_index]['rx']
+                            new_ry = abs(img_pt.y() - center.y())
+                            
+                            # Update radius data
+                            self.geometric_radii[self.editing_contour_index]['ry'] = new_ry
+                            
+                            # Regenerate ellipse
+                            end_point = QtCore.QPointF(center.x() + rx, center.y() + new_ry)
+                            new_contour = self.generate_ellipse_contour(center, end_point)
+                            self.contours[self.editing_contour_index] = new_contour
+                    else:
+                        # Regular polygon/rectangle vertex editing
+                        if self.dragging_vertex_index < len(self.contours[self.editing_contour_index]):
+                            self.contours[self.editing_contour_index][self.dragging_vertex_index] = QtCore.QPointF(img_pt.x(), img_pt.y())
+                    
+                    self.update_editing_handles()
+                    self.update()
+                return
+            
+            # Dragging entire contour
+            if self.dragging_contour and self.drag_start_pos:
+                delta = event.pos() - self.drag_start_pos
+                delta_img = self.widget_to_image_delta(delta)
+                
+                if (self.editing_contour_index >= 0 and 
+                    self.editing_contour_index < len(self.contours)):
+                    
+                    contour_type = self.contour_types[self.editing_contour_index] if self.editing_contour_index < len(self.contour_types) else 'polygon'
+                    
+                    # Update geometric center if it's a geometric shape
+                    if contour_type in ['circle', 'ellipse'] and self.editing_contour_index < len(self.geometric_centers):
+                        center = self.geometric_centers[self.editing_contour_index]
+                        if center:
+                            new_center = QtCore.QPointF(center.x() + delta_img.x(), center.y() + delta_img.y())
+                            self.geometric_centers[self.editing_contour_index] = new_center
+                    
+                    # Move all points in the contour
+                    contour = self.contours[self.editing_contour_index]
+                    for i, point in enumerate(contour):
+                        contour[i] = QtCore.QPointF(point.x() + delta_img.x(), point.y() + delta_img.y())
+                    
+                    self.drag_start_pos = event.pos()
+                    self.update_editing_handles()
+                    self.update()
+                return
+
         if self._drag_pos is not None and (event.buttons() & QtCore.Qt.MiddleButton):
             delta = event.pos() - self._drag_pos
             self._offset += delta
@@ -949,6 +1290,20 @@ class ViewportWidget(QtWidgets.QWidget):
             self._drag_pos = None
             self.setCursor(QtCore.Qt.ArrowCursor)
             return
+
+        # Handle contour editing release
+        if event.button() == QtCore.Qt.LeftButton:
+            if self.dragging_vertex_index >= 0:
+                self.dragging_vertex_index = -1
+                self.update()
+                return
+            
+            if self.dragging_contour:
+                self.dragging_contour = False
+                self.drag_start_pos = None
+                self.setCursor(QtCore.Qt.ArrowCursor)
+                self.update()
+                return
 
         if self.dragging_handle is not None and event.button() == QtCore.Qt.LeftButton:
             self.dragging_handle = None
@@ -1011,6 +1366,30 @@ class ViewportWidget(QtWidgets.QWidget):
             # Validate the shape
             if len(shape_points) >= 3:
                 self.contours.append(shape_points)
+                
+                # Store contour type and geometric data
+                self.contour_types.append(self.contour_mode)
+                if self.contour_mode in ['circle', 'ellipse']:
+                    # Store center and radius data for geometric shapes
+                    center = QtCore.QPointF(self.shape_start_point)
+                    self.geometric_centers.append(center)
+                    
+                    if self.contour_mode == 'circle':
+                        # For circle: store single radius
+                        dx = self.shape_current_point.x() - self.shape_start_point.x()
+                        dy = self.shape_current_point.y() - self.shape_start_point.y()
+                        radius = math.hypot(dx, dy)
+                        self.geometric_radii.append({'radius': radius})
+                    elif self.contour_mode == 'ellipse':
+                        # For ellipse: store both radii
+                        rx = abs(self.shape_current_point.x() - self.shape_start_point.x())
+                        ry = abs(self.shape_current_point.y() - self.shape_start_point.y())
+                        self.geometric_radii.append({'rx': rx, 'ry': ry})
+                else:
+                    # Regular polygon/rectangle
+                    self.geometric_centers.append(None)
+                    self.geometric_radii.append(None)
+                
                 try:
                     mw = self.window()
                     if hasattr(mw, 'add_layer'):
