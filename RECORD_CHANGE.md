@@ -1,4 +1,35 @@
+2025-08-20T23:05:00Z ui: auto-refresh STL preview on contour edits (app.py)
+- Added debounced `schedule_auto_refresh_stl_preview()` in MainWindow.
+- Wired vertex moves, geometric radius/center edits, and whole-contour drags to schedule refreshes.
+- Preview window now updates live while editing without pressing Refresh.
+
+2025-08-20T22:45:00Z chore: remove loupe debug prints and forced path (app.py)
+- Cleaned up temporary debug prints in Set Size border and loupe logic.
+- Removed "FORCE LOUPE TEST" override; loupe now uses natural conditions.
+- Kept error print for loupe draw exceptions only.
+
+2025-08-20T00:00:00Z fix: stabilize paintEvent QPainter lifecycle, improve Set Size loupe conditions and debug (app.py)
+- Add missing p.end() at end of paintEvent to prevent QPaintDevice/QBackingStore errors.
+- Define show_loupe_edit_measure before usage and include in combined loupe condition.
+- Add forced loupe diagnostic path for Set Size when cursor over image.
+- Extra debug prints for Set Size over-image detection and loupe gating.
+
 # Change Record
+
+## 2025-08-20 22:30 UTC - Extended Edit Measure Mode Until Dialog Confirmation
+**Description:** Edit Measure mode now persists until size dialog is confirmed (OK/Cancel)
+**User Request:** "edit measure musi byc az do potwierdzenia rozmiaru na dialogu okienka"
+**Implementation:**
+- Added `_pending_measurement` state variable to track dialog waiting period
+- Modified mouseReleaseEvent to set `_pending_measurement = True` instead of resetting `_measuring`
+- Updated `update_mode_label()` to show "Edit Measure" when `_pending_measurement = True`
+- Reset both `_measuring` and `_pending_measurement` in `on_measurement_finished()` after dialog
+- Updated loupe conditions to show loupe during pending measurement state
+**Behavior:**
+1. **Set Measure → Edit Measure Transition:** Click Set Measure button → start drawing → status changes to Edit Measure
+2. **Edit Measure Persistence:** Status remains "📐 Edit Measure" after mouse release until dialog confirmation
+3. **Return to Set Measure:** Only after OK/Cancel in size dialog, status returns to "📏 Set Measure"
+**Files:** `app.py` (viewport init, mouseReleaseEvent, update_mode_label, on_measurement_finished, loupe conditions)
 
 ## 2025-08-20 21:00 UTC - Fixed Layer UI and Enhanced Geometric Shape Editing UX
 **Description:** Fixed layer label colors, removed click-to-edit, and enhanced loupe behavior for geometric shapes

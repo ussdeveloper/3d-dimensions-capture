@@ -324,6 +324,7 @@ class ViewportWidget(QtWidgets.QWidget):
 
         # measuring
         self._measuring = False
+        self._pending_measurement = False  # Waiting for dialog confirmation
         self._measure_start = None
         self._measure_end = None
         self._last_mouse_pos = None
@@ -477,6 +478,25 @@ class ViewportWidget(QtWidgets.QWidget):
         if (self.is_in_drawing_mode() and not self.is_in_shape_editing_mode()):
             gold_pen = QtGui.QPen(QtGui.QColor(255, 215, 0), 1)  # Gold color
             p.setPen(gold_pen)
+            p.setBrush(QtCore.Qt.NoBrush)
+            image_rect = QtCore.QRect(self._offset, QtCore.QSize(w, h))
+            p.drawRect(image_rect)
+        
+    # Visual: Green border when in set measure mode (ready to measure)
+    # Darker green when cursor outside image, lighter green when cursor inside image
+        if (self.active_tool == 'set_size'):
+            # Check if cursor is over image area for dynamic color
+            cursor_over_image = (self._last_mouse_pos and 
+                               self.is_point_over_image(self._last_mouse_pos))
+            
+            if cursor_over_image:
+                # Lighter green when cursor is over image (ready to measure)
+                green_pen = QtGui.QPen(QtGui.QColor(144, 238, 144), 2)  # Light green, thicker
+            else:
+                # Darker green when cursor is outside image
+                green_pen = QtGui.QPen(QtGui.QColor(34, 139, 34), 1)  # Forest green, thinner
+            
+            p.setPen(green_pen)
             p.setBrush(QtCore.Qt.NoBrush)
             image_rect = QtCore.QRect(self._offset, QtCore.QSize(w, h))
             p.drawRect(image_rect)
@@ -647,9 +667,19 @@ class ViewportWidget(QtWidgets.QWidget):
                              self.is_point_over_image(self._last_mouse_pos))
         # Shape editing mode: show loupe during active editing
         show_loupe_editing = self.is_in_shape_editing_mode()
-        # Set Size mode: show loupe only when actively measuring (not just when mode is selected)
-        show_loupe_set_size = (self.active_tool == 'set_size' and self._measuring and self._last_mouse_pos and self.is_point_over_image(self._last_mouse_pos))
-        show_loupe = show_loupe_basic or show_loupe_drawing or show_loupe_editing or show_loupe_set_size
+        # Set Measure mode: show loupe when mode is active and cursor is over image (like drawing mode)
+        # Include both when measuring and when just in set_size mode
+        show_loupe_set_measure = (self.active_tool == 'set_size' and 
+                                 self._last_mouse_pos and 
+                                 self.is_point_over_image(self._last_mouse_pos))
+        # Edit measure mode: show loupe when editing existing measurement line or waiting for dialog
+        show_loupe_edit_measure = (self._dragging_measure_point is not None or 
+                                  self._pending_measurement or
+                                  (self._showing_saved_measure and self._last_mouse_pos is not None))
+        
+        # Combine all loupe conditions - Set Measure mode should always show loupe when over image
+        show_loupe = (show_loupe_basic or show_loupe_drawing or show_loupe_editing or 
+                     show_loupe_set_measure or show_loupe_edit_measure)
         
         # For loupe positioning: use actual mouse position, with fallback for editing mode
         loupe_pos = self._last_mouse_pos
@@ -675,7 +705,7 @@ class ViewportWidget(QtWidgets.QWidget):
             else:
                 loupe_pos = QtCore.QPointF(self.width() / 2, self.height() / 2)
         
-        if loupe_pos and self._pixmap and show_loupe:
+        if (loupe_pos is not None) and (self._pixmap is not None) and show_loupe:
             try:
                 src_radius = 32
                 mag = 4
@@ -748,6 +778,36 @@ class ViewportWidget(QtWidgets.QWidget):
                 clip_path.addEllipse(QtCore.QRectF(x, y, tw, th))
                 p.setClipPath(clip_path)
                 p.drawPixmap(QtCore.QRect(x, y, tw, th), loupe_content)
+                
+                # Draw contours in loupe with transparency
+                if self.contours:
+                    # Get the image region that corresponds to the loupe area
+                    image_region_x = expanded_rect.x()
+                    image_region_y = expanded_rect.y()
+                    loupe_scale = fixed_size / (src_radius * 2)
+                    
+                    for contour in self.contours:
+                        if len(contour) < 2:
+                            continue
+                        
+                        # Convert contour points to loupe coordinates
+                        loupe_points = []
+                        for pt in contour:
+                            # Transform from image coordinates to loupe coordinates
+                            loupe_pt_x = (pt.x() - image_region_x) * loupe_scale + x
+                            loupe_pt_y = (pt.y() - image_region_y) * loupe_scale + y
+                            loupe_points.append(QtCore.QPointF(loupe_pt_x, loupe_pt_y))
+                        
+                        if len(loupe_points) >= 2:
+                            # Draw contour with 30% transparency
+                            contour_pen = QtGui.QPen(QtGui.QColor(255, 165, 0, int(255 * 0.3)), 2)
+                            p.setPen(contour_pen)
+                            
+                            # Draw lines between points
+                            for i in range(len(loupe_points)):
+                                next_i = (i + 1) % len(loupe_points)
+                                p.drawLine(loupe_points[i], loupe_points[next_i])
+                
                 p.setClipping(False)
 
                 frame_pen = QtGui.QPen(QtGui.QColor(220, 220, 220), 2)
@@ -765,7 +825,9 @@ class ViewportWidget(QtWidgets.QWidget):
                 p.drawLine(QtCore.QPointF(cxw, cyw - hl), QtCore.QPointF(cxw, cyw + hl))
                 p.setBrush(QtGui.QColor(255, 80, 80))
                 p.drawEllipse(QtCore.QPointF(cxw, cyw), 2.5, 2.5)
-            except Exception:
+            except Exception as e:
+                # Keep error logging for troubleshooting
+                print(f"❌ LOUPE DRAW ERROR: {e}")
                 pass
 
     def paint_scale_reference(self, p: QtGui.QPainter):
@@ -773,7 +835,7 @@ class ViewportWidget(QtWidgets.QWidget):
         if not self.main_window or not hasattr(self.main_window, 'pixels_per_mm') or self.main_window.pixels_per_mm is None:
             return
             
-        print(f"🔧 Drawing scale bar, pixels_per_mm: {self.main_window.pixels_per_mm}")
+    # Silent in normal use; no debug print
         
         pixels_per_mm = self.main_window.pixels_per_mm
         
@@ -858,6 +920,9 @@ class ViewportWidget(QtWidgets.QWidget):
             self.paint_scale_reference(p)
         except Exception:
             pass
+        
+        # CRITICAL: Always close QPainter to avoid "cannot destroy paint device" errors
+        p.end()
 
     def wheelEvent(self, event):
         if not self._pixmap:
@@ -947,6 +1012,8 @@ class ViewportWidget(QtWidgets.QWidget):
                 self._measure_start = QtCore.QPointF(img_pt.x(), img_pt.y())
                 self._measure_end = QtCore.QPointF(img_pt.x(), img_pt.y())
                 self._dragging_measure_point = None
+                if self.main_window:
+                    self.main_window.update_mode_label()
                 self.update()
                 return
 
@@ -1143,6 +1210,9 @@ class ViewportWidget(QtWidgets.QWidget):
                             # Move all contour points
                             for i, point in enumerate(self.contours[self.editing_contour_index]):
                                 self.contours[self.editing_contour_index][i] = QtCore.QPointF(point.x() + delta.x(), point.y() + delta.y())
+                            # Schedule STL preview refresh (moving center changes geometry)
+                            if self.main_window:
+                                self.main_window.schedule_auto_refresh_stl_preview()
                         elif self.dragging_vertex_index == 1:
                             # Moving radius handle - resize circle
                             center = self.geometric_centers[self.editing_contour_index]
@@ -1157,6 +1227,9 @@ class ViewportWidget(QtWidgets.QWidget):
                             radius_point = QtCore.QPointF(center.x() + new_radius, center.y())
                             new_contour = self.generate_circle_contour(center, radius_point)
                             self.contours[self.editing_contour_index] = new_contour
+                            # Schedule STL preview refresh (radius change)
+                            if self.main_window:
+                                self.main_window.schedule_auto_refresh_stl_preview()
                             
                     elif contour_type == 'ellipse':
                         center = self.geometric_centers[self.editing_contour_index]
@@ -1171,6 +1244,9 @@ class ViewportWidget(QtWidgets.QWidget):
                             # Move all contour points
                             for i, point in enumerate(self.contours[self.editing_contour_index]):
                                 self.contours[self.editing_contour_index][i] = QtCore.QPointF(point.x() + delta.x(), point.y() + delta.y())
+                            # Schedule STL preview refresh (moving center changes geometry)
+                            if self.main_window:
+                                self.main_window.schedule_auto_refresh_stl_preview()
                         elif self.dragging_vertex_index == 1:
                             # Moving RX handle
                             new_rx = abs(img_pt.x() - center.x())
@@ -1183,6 +1259,9 @@ class ViewportWidget(QtWidgets.QWidget):
                             end_point = QtCore.QPointF(center.x() + new_rx, center.y() + ry)
                             new_contour = self.generate_ellipse_contour(center, end_point)
                             self.contours[self.editing_contour_index] = new_contour
+                            # Schedule STL preview refresh (rx change)
+                            if self.main_window:
+                                self.main_window.schedule_auto_refresh_stl_preview()
                         elif self.dragging_vertex_index == 2:
                             # Moving RY handle
                             rx = self.geometric_radii[self.editing_contour_index]['rx']
@@ -1195,10 +1274,16 @@ class ViewportWidget(QtWidgets.QWidget):
                             end_point = QtCore.QPointF(center.x() + rx, center.y() + new_ry)
                             new_contour = self.generate_ellipse_contour(center, end_point)
                             self.contours[self.editing_contour_index] = new_contour
+                            # Schedule STL preview refresh (ry change)
+                            if self.main_window:
+                                self.main_window.schedule_auto_refresh_stl_preview()
                     else:
                         # Regular polygon/rectangle vertex editing
                         if self.dragging_vertex_index < len(self.contours[self.editing_contour_index]):
                             self.contours[self.editing_contour_index][self.dragging_vertex_index] = QtCore.QPointF(img_pt.x(), img_pt.y())
+                            # Schedule STL preview refresh (vertex move)
+                            if self.main_window:
+                                self.main_window.schedule_auto_refresh_stl_preview()
                     
                     self.update_editing_handles()
                     self.update()
@@ -1225,6 +1310,9 @@ class ViewportWidget(QtWidgets.QWidget):
                     contour = self.contours[self.editing_contour_index]
                     for i, point in enumerate(contour):
                         contour[i] = QtCore.QPointF(point.x() + delta_img.x(), point.y() + delta_img.y())
+                    # Schedule STL preview refresh (whole contour move)
+                    if self.main_window:
+                        self.main_window.schedule_auto_refresh_stl_preview()
                     
                     self.drag_start_pos = event.pos()
                     self.update_editing_handles()
@@ -1274,7 +1362,28 @@ class ViewportWidget(QtWidgets.QWidget):
                 self.update()
                 return
 
+        # Update status bar mode label during mouse movement
+        if self.main_window:
+            self.main_window.update_mode_label()
+
+        # Ensure loupe responsiveness in Set Size mode even when not measuring
+        if self.active_tool == 'set_size':
+            # Always repaint so border + loupe update with cursor
+            self.update()
+            return
+
         super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event):
+        """Handle mouse leaving the viewport - reset mouse position for proper border color"""
+        self._last_mouse_pos = None
+        
+        # Force repaint to update border color when cursor leaves viewport
+        if self.main_window:
+            self.main_window.update_mode_label()
+        self.update()
+        
+        super().leaveEvent(event)
 
     def mouseReleaseEvent(self, event):
         try:
@@ -1303,6 +1412,9 @@ class ViewportWidget(QtWidgets.QWidget):
                 self.drag_start_pos = None
                 self.setCursor(QtCore.Qt.ArrowCursor)
                 self.update()
+                # Schedule a final refresh after drag ends
+                if self.main_window:
+                    self.main_window.schedule_auto_refresh_stl_preview(50)
                 return
 
         if self.dragging_handle is not None and event.button() == QtCore.Qt.LeftButton:
@@ -1324,14 +1436,18 @@ class ViewportWidget(QtWidgets.QWidget):
                     self.measurement_finished.emit(float(dist))
                 except Exception:
                     pass
-            # Return to showing saved measure mode
-            self._measuring = False
+            # Keep measuring mode active until dialog is confirmed
+            self._pending_measurement = True
             self._showing_saved_measure = True
+            if self.main_window:
+                self.main_window.update_mode_label()
             self.update()
             return
 
         if self._measuring and event.button() == QtCore.Qt.LeftButton:
-            self._measuring = False
+            self._pending_measurement = True  # Keep Edit Measure mode until dialog confirmation
+            if self.main_window:
+                self.main_window.update_mode_label()
             if self._measure_start and self._measure_end:
                 dx = self._measure_end.x() - self._measure_start.x()
                 dy = self._measure_end.y() - self._measure_start.y()
@@ -1394,6 +1510,7 @@ class ViewportWidget(QtWidgets.QWidget):
                     mw = self.window()
                     if hasattr(mw, 'add_layer'):
                         mw.add_layer(self.contours[-1])
+                        # STL preview auto-refresh will be triggered by add_layer
                 except Exception:
                     pass
             
@@ -1451,8 +1568,10 @@ class ViewportWidget(QtWidgets.QWidget):
             return False
         
         img_pt = self.widget_to_image(widget_point)
-        return (0 <= img_pt.x() < self._pixmap.width() and 
-                0 <= img_pt.y() < self._pixmap.height())
+        result = (0 <= img_pt.x() < self._pixmap.width() and 
+                 0 <= img_pt.y() < self._pixmap.height())
+        
+        return result
 
     def is_in_drawing_mode(self) -> bool:
         """Tryb rysowania: gdy Add Contour tool jest aktywny i pojawiają się ikonki"""
@@ -1478,6 +1597,10 @@ class ViewportWidget(QtWidgets.QWidget):
 
     def set_contour_mode(self, mode: str):
         """Set the contour drawing mode: 'polygon', 'circle', 'ellipse', 'rectangle'"""
+        # Exit any current contour editing when switching modes
+        if self.editing_contour_index >= 0:
+            self.clear_editing_contour()
+            
         self.contour_mode = mode
         # Clear any in-progress shape
         self.current_contour = []
@@ -1553,6 +1676,9 @@ class ViewportWidget(QtWidgets.QWidget):
                 self._measure_end = QtCore.QPointF(self._saved_measure_end)
                 self._showing_saved_measure = True  # Show saved line for editing
                 self._measuring = False  # Not actively drawing, just showing for editing
+            # Ensure mouse position is available for loupe
+            cursor_pos = self.mapFromGlobal(QtGui.QCursor.pos())
+            self._last_mouse_pos = QtCore.QPointF(cursor_pos.x(), cursor_pos.y())
         if tool_name == 'quad' and self.quad is None and self._pixmap:
             img_w = self._pixmap.width()
             img_h = self._pixmap.height()
@@ -1590,11 +1716,15 @@ class MainWindow(QtWidgets.QMainWindow):
             self.setWindowIcon(QtGui.QIcon(icon_path))
 
         # app state
-        self.image_original: Optional[QtGui.QImage] = None
-        self.image_rectified: Optional[QtGui.QImage] = None
-        self.pixels_per_mm: Optional[float] = None
-        self.last_measurement_mm: Optional[float] = None  # For scale reference bar
+        self.image_original = None
+        self.image_rectified = None
+        self.pixels_per_mm = None
+        self.last_measurement_mm = None  # For scale reference bar
         self.stl_preview_window = None  # STL preview window
+        # Debounce timer for STL auto-refresh
+        self._stl_refresh_timer = QtCore.QTimer(self)
+        self._stl_refresh_timer.setSingleShot(True)
+        self._stl_refresh_timer.timeout.connect(self.auto_refresh_stl_preview)
 
         # UI
         self._setup_ui()
@@ -1813,7 +1943,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.action_rectify.setToolTip('Correct perspective distortion')
         self.action_rectify.triggered.connect(self.on_rectify)
 
-        self.action_set_size = QtGui.QAction(icon_set_size, 'Set Size', self)
+        self.action_set_size = QtGui.QAction(icon_set_size, 'Set Measure', self)
         self.action_set_size.setToolTip('Measure and set scale')
         self.action_set_size.setCheckable(True)
 
@@ -1937,6 +2067,16 @@ class MainWindow(QtWidgets.QMainWindow):
         # connect signals
         self.viewport.measurement_finished.connect(self.on_measurement_finished)
 
+    def schedule_auto_refresh_stl_preview(self, delay_ms: int = 150):
+        """Debounced auto-refresh trigger for STL preview window"""
+        # Only schedule if preview exists; auto_refresh_stl_preview will recheck visibility & scale
+        if hasattr(self, 'stl_preview_window') and self.stl_preview_window is not None:
+            try:
+                self._stl_refresh_timer.start(max(0, int(delay_ms)))
+            except Exception:
+                # Fallback: refresh immediately if timer had an issue
+                self.auto_refresh_stl_preview()
+
     def update_mode_label(self):
         """Update the mode label in status bar"""
         if not hasattr(self, 'mode_label'):
@@ -1946,11 +2086,14 @@ class MainWindow(QtWidgets.QMainWindow):
             shape_name = self.viewport.contour_mode.title()
             self.mode_label.setText(f"📝 Editing {shape_name}")
             self.mode_label.setStyleSheet("QLabel { color: #4CAF50; font-weight: bold; }")
+        elif self.viewport._measuring or self.viewport._pending_measurement or self.viewport._dragging_measure_point is not None:
+            self.mode_label.setText("📐 Edit Measure")
+            self.mode_label.setStyleSheet("QLabel { color: #E91E63; font-weight: bold; }")
         elif self.viewport.is_in_drawing_mode():
             self.mode_label.setText("✏️ Drawing Mode")
             self.mode_label.setStyleSheet("QLabel { color: #2196F3; font-weight: bold; }")
         elif self.viewport.active_tool == 'set_size':
-            self.mode_label.setText("📏 Set Size")
+            self.mode_label.setText("📏 Set Measure")
             self.mode_label.setStyleSheet("QLabel { color: #FF9800; font-weight: bold; }")
         elif self.viewport.active_tool == 'quad':
             self.mode_label.setText("📐 Rectify")
@@ -1977,6 +2120,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.image_original = qimg.copy()
         self.image_rectified = None
         self.pixels_per_mm = None
+        
+        # Re-enable perspective tools when loading new image
+        self.action_quad.setEnabled(True)
+        self.action_rectify.setEnabled(True)
+        
         # disable add_contour until rectified and sized
         self._enable_contour_actions(False)
         self.action_set_size.setChecked(False)
@@ -1992,7 +2140,15 @@ class MainWindow(QtWidgets.QMainWindow):
             QtWidgets.QMessageBox.information(self, 'Re-open', 'No original image loaded')
             return
         self.image_rectified = None
+        self.pixels_per_mm = None
+        
+        # Re-enable perspective tools when reopening original
+        self.action_quad.setEnabled(True)
+        self.action_rectify.setEnabled(True)
+        
         self._enable_contour_actions(False)
+        self.action_set_size.setChecked(False)
+        self.action_quad.setChecked(False)
         self.viewport.contours = []
         self.viewport.current_contour = []
         self.viewport.load_image(self.image_original)
@@ -2036,17 +2192,63 @@ class MainWindow(QtWidgets.QMainWindow):
 </ul>
         """
         
-        msg_box = QtWidgets.QMessageBox(self)
-        msg_box.setWindowTitle("About - Image Rectifier & Ruler")
-        msg_box.setTextFormat(QtCore.Qt.RichText)
-        msg_box.setText(about_text)
+        # Create custom dialog with donation button
+        dialog = QtWidgets.QDialog(self)
+        dialog.setWindowTitle("About - Image Rectifier & Ruler")
+        dialog.setModal(True)
+        dialog.resize(500, 400)
         
         # Set application icon for the dialog
         icon_path = get_resource_path('app_icon.png')
         if os.path.exists(icon_path):
-            msg_box.setWindowIcon(QtGui.QIcon(icon_path))
-            
-        msg_box.exec()
+            dialog.setWindowIcon(QtGui.QIcon(icon_path))
+        
+        layout = QtWidgets.QVBoxLayout(dialog)
+        
+        # About text
+        text_label = QtWidgets.QLabel(about_text)
+        text_label.setTextFormat(QtCore.Qt.RichText)
+        text_label.setWordWrap(True)
+        text_label.setOpenExternalLinks(True)
+        layout.addWidget(text_label)
+        
+        # Add some spacing
+        layout.addSpacing(10)
+        
+        # Support Development label
+        support_label = QtWidgets.QLabel("<b>Support Development:</b>")
+        support_label.setTextFormat(QtCore.Qt.RichText)
+        layout.addWidget(support_label)
+        
+        # Button layout
+        button_layout = QtWidgets.QHBoxLayout()
+        
+        # Copy BTC address button
+        btc_button = QtWidgets.QPushButton("📋 Copy BTC Address")
+        btc_button.clicked.connect(lambda: self.copy_btc_address())
+        button_layout.addWidget(btc_button)
+        
+        button_layout.addStretch()
+        
+        # Close button
+        close_button = QtWidgets.QPushButton("Close")
+        close_button.clicked.connect(dialog.accept)
+        close_button.setDefault(True)
+        button_layout.addWidget(close_button)
+        
+        layout.addLayout(button_layout)
+        
+        dialog.exec()
+    
+    def copy_btc_address(self):
+        """Copy Bitcoin address to clipboard"""
+        btc_address = "bc1qnnwxfqw6sfrmtvzav0ec366uf8xdc3ukytmjtw"
+        clipboard = QtWidgets.QApplication.clipboard()
+        clipboard.setText(btc_address)
+        
+        # Show confirmation message
+        QtWidgets.QMessageBox.information(self, "Copied", 
+                                        f"Bitcoin address copied to clipboard:\n{btc_address}")
 
     def auto_refresh_stl_preview(self):
         """Automatically refresh STL preview if window is open and visible"""
@@ -2120,11 +2322,22 @@ class MainWindow(QtWidgets.QMainWindow):
             value=default_value,
             decimals=3
         )
+        
+        # Reset measurement state after dialog (whether OK or Cancel)
+        self.viewport._measuring = False
+        self.viewport._pending_measurement = False
+        self.update_mode_label()
+        
         if ok and mm > 0:
             pixels_per_mm = pixels / mm
             self.pixels_per_mm = pixels_per_mm
             self.last_measurement_mm = mm  # Store for scale reference bar
             self.status.showMessage(f'Calibrated: {pixels_per_mm:.4f} px/mm')
+            
+            # Disable perspective tools after scale is set - no going back without reload
+            self.action_quad.setEnabled(False)
+            self.action_rectify.setEnabled(False)
+            
             # enable Add Contour only if image is rectified
             if self.image_rectified is not None:
                 self._enable_contour_actions(True)
