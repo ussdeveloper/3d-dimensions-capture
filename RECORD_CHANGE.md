@@ -1,3 +1,93 @@
+2025-08-21T17:30:00Z: Enhanced rectification with alignment and rotation correction
+  - Improved quad point ordering with enhanced centroid and angle method for better precision
+  - Added edge averaging - opposite sides (top/bottom, left/right) are averaged for consistent dimensions
+  - Rotation correction: automatically detects and corrects rotation when bottom edge is > 2° from horizontal
+  - Post-warp rotation applied using affine transformation to ensure content aligns to viewport edges
+  - Enhanced perspective calculation using averaged edge dimensions instead of individual measurements
+  - Validation of point ordering with side length checks and perspective distortion warnings
+  - Better handling of extreme perspective cases with improved geometric analysis
+  - Affected files: app.py (on_rectify method, enhanced point ordering, rotation correction)
+
+2025-08-21T17:15:00Z: Add ruler line editing functionality
+  - Made ruler lines fully editable like measure lines with clickable endpoints
+  - Left click on ruler line endpoints to drag and reposition with real-time dimension updates
+  - Right click on ruler lines to delete with confirmation dialog
+  - Visual highlighting during editing - brighter orange color and larger handles
+  - Loupe support during ruler line editing for precise positioning
+  - Status bar shows "📏 Edit Ruler" mode during ruler line editing
+  - Automatic real-world dimension recalculation during endpoint dragging
+  - Enhanced ruler line interaction with 10-pixel tolerance for line selection
+  - Affected files: app.py (ruler editing, visual feedback, interaction handling)
+
+2025-08-21T17:00:00Z: Add Ruler measurement tool for real-world dimension display
+  - Added new Ruler tool (shortcut 'R') that draws measurement lines with real dimensions
+  - Ruler tool requires Set Measure calibration first, shows warning if not calibrated
+  - Ruler lines display real-world measurements (mm/m) calculated from Set Measure scale
+  - Orange-colored ruler lines with dimension text labels on semi-transparent background
+  - Added tape_measure icon with diagonal measurement line and tick marks
+  - Integrated with loupe system for precise positioning during ruler line drawing
+  - Enabled after Set Measure completion, works with pixels_per_mm calibration
+  - Affected files: app.py (Ruler tool implementation, icon, UI integration)
+
+2025-08-21T16:45:00Z: Fix critical OpenGL and Shapely runtime errors
+  - Fixed layer_fix.py missing PySide6 import causing QtWidgets undefined errors
+  - Fixed OpenGL GL_INVALID_OPERATION (1282) error by removing duplicate vertex calls after glEnd()
+  - Added Shapely polygon validation requiring minimum 4 coordinates before creation
+  - Removed duplicate OpenGL rendering code causing vertex calls outside glBegin/glEnd blocks
+  - Affected files: layer_fix.py (imports), app.py (OpenGL cleanup, Shapely validation)
+
+2025-08-21T14:30:00Z: Replace with professional document scanner method from LearnOpenCV
+  - Replaced custom Variant S edge calculations with industry-standard corner distance method
+  - Calculate maxWidth from max(bottom_edge, top_edge) comparing BR→BL vs TR→TL distances  
+  - Calculate maxHeight from max(left_edge, right_edge) comparing TL→BL vs TR→BR distances
+  - Use exact destination coordinates [0,0], [W,0], [W,H], [0,H] without -1 offset
+  - This matches professional document scanning methodology used in commercial apps
+  - Affected files: app.py (on_rectify method)
+
+2025-08-21T15:50:00Z viewport: fix resizeEvent destroying rectified proportions (app.py)
+- Added preserve_exact_size flag to ViewportWidget to prevent unwanted auto-fitting after rectification.
+- Modified resizeEvent() to check both _user_zoomed AND preserve_exact_size before calling fit_to_view().
+- Updated load_image() to set preserve_exact_size=True when preserve_dimensions=True.
+- Eliminates secondary viewport fitting that was corrupting carefully calculated rectified dimensions.
+- Ensures "po wyprostowaniu obraz mial proporcje x i y nie mozna go juz rosciagac" requirement is fully met.
+
+2025-08-21T15:45:00Z rectify: implement Variant S method with professional 4-point ordering (app.py)
+- Replaced simple point ordering with professional centroid+angle method for robust TL/TR/BR/BL detection.
+- Added working measurements of all 4 edge lengths in pixels before rectification.
+- Implemented contour normalization using maximum of opposite edges for stable proportions.
+- Enhanced logging shows ordered points, edge lengths, and final normalized dimensions.
+- Maintains backward compatibility with manual dimension override feature.
+
+2025-08-21T15:35:00Z rectify: add manual dimension override for quad edges (app.py)
+- Added right-click on quad to input real-world dimensions for right and top edges.
+- Rectify prioritizes manual dimensions over calculated edge distances when provided.
+- Dialog with width/height inputs in mm, Reset button to clear manual values.
+- Preserves exact proportions when user knows real object dimensions.
+
+2025-08-21T15:20:00Z rectify: auto-save rectified image to ract.temp.png (app.py)
+- After successful rectify, save result as ract.temp.png in the current working directory; overwrite each time.
+- Shows status bar message on success; prints error on failure.
+
+2025-08-21T15:28:00Z rectify: fix TL/TR/BR/BL ordering (app.py)
+- Corrected TR/BL assignment in _order_points (use argmax(diff) for TR, argmin(diff) for BL) to preserve rectangle proportions.
+
+2025-08-21T15:05:00Z rectify: use image-space quad directly; fix indentation (app.py)
+- Rectify now uses quad points stored in image pixels directly; removed redundant widget->image conversion.
+- Fixed broken indentation introduced earlier that caused on_rectify to mis-execute and ignore selection.
+- Verified no syntax errors; behavior should match user-selected quad.
+
+2025-08-21T13:55:00Z rectify: robust point ordering + image-coordinate homography (app.py)
+- Rectify now orders quad points TL,TR,BR,BL (PyImageSearch method) for stable homography.
+- Convert quad from widget coords to image pixel coords before `getPerspectiveTransform`.
+- Preserve aspect ratio using max edge distances for width/height; direct 0..W-1,0..H-1 mapping.
+- Added debug logs for edge lengths, target/result dimensions, and viewport scaling.
+
+2025-08-21T14:30:00Z rectify: implement PyImageSearch professional method for aspect ratio preservation (app.py)
+- Replaced custom algorithm with proven PyImageSearch document scanning method.
+- Uses maximum edge distances for width/height calculation to preserve real proportions.
+- Eliminates padding that was distorting proportions - direct top-down mapping.
+- Fixes perspective correction forcing rectangular objects into incorrect aspect ratios.
+
 2025-08-21T01:10:00Z ui: remove Refresh in STL preview, export uses rounded (app.py)
 - Removed manual Refresh button; preview auto-refreshes from main window.
 - Export from preview now uses `get_effective_contours()` so fillets are preserved.

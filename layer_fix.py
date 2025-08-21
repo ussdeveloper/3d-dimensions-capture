@@ -1,10 +1,13 @@
+from PySide6 import QtWidgets, QtCore
+
 # Fixed LayerItemWidget class
 class LayerItemWidget(QtWidgets.QWidget):
     """Custom widget for each layer with hide/delete buttons"""
     
-    def __init__(self, layer_name, layer_index, parent=None):
+    def __init__(self, layer_name, layer_index, parent=None, layer_type='contour'):
         super().__init__(parent)
         self.layer_index = layer_index
+        self.layer_type = layer_type  # 'contour' or 'ruler'
         self.is_hidden = False
         
         layout = QtWidgets.QHBoxLayout(self)

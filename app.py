@@ -187,9 +187,9 @@ class LayersPanel(QtWidgets.QWidget):
         self.scroll_area.setWidget(self.layers_container)
         layout.addWidget(self.scroll_area)
         
-    def add_layer(self, layer_name):
+    def add_layer(self, layer_name, layer_type='contour'):
         layer_index = len(self.layer_widgets)
-        layer_widget = LayerItemWidget(layer_name, layer_index, self)
+        layer_widget = LayerItemWidget(layer_name, layer_index, self, layer_type)
         
         # Insert before stretch
         self.layers_layout.insertWidget(self.layers_layout.count() - 1, layer_widget)
@@ -321,6 +321,9 @@ class ViewportWidget(QtWidgets.QWidget):
         self.quad = None
         self.dragging_handle = None
         self.handle_radius = 6
+        # Manual dimensions for rectify (real-world units)
+        self.quad_manual_width = None  # Right edge real size
+        self.quad_manual_height = None  # Top edge real size
 
         # measuring
         self._measuring = False
@@ -332,6 +335,15 @@ class ViewportWidget(QtWidgets.QWidget):
         self._saved_measure_end = None
         self._dragging_measure_point = None
         self._showing_saved_measure = False
+
+        # ruler lines (measurement lines with real dimensions)
+        self.ruler_lines = []  # List of ruler lines with start, end, and real_length_mm
+        self._ruler_drawing = False
+        self._ruler_start = None
+        self._ruler_end = None
+        # ruler editing
+        self._editing_ruler_index = -1  # Index of ruler line being edited
+        self._dragging_ruler_point = None  # 'start' or 'end'
 
         # contours
         self.contours = []
@@ -367,6 +379,7 @@ class ViewportWidget(QtWidgets.QWidget):
         self.shape_start_point = None
         self.shape_current_point = None
         self._user_zoomed = False
+        self.preserve_exact_size = False  # Flag to prevent auto-fitting after rectify
         self.setMouseTracking(True)
         self.setFocusPolicy(QtCore.Qt.StrongFocus)
         self._cursor_pos = None
@@ -727,12 +740,21 @@ class ViewportWidget(QtWidgets.QWidget):
         self.dragging_contour = False
         self.update()
 
-    def load_image(self, qimg: QtGui.QImage):
+    def load_image(self, qimg: QtGui.QImage, preserve_dimensions=False):
         self._pixmap = QtGui.QPixmap.fromImage(qimg)
         self._zoom = 1.0
         self._offset = QtCore.QPoint(0, 0)
         self._user_zoomed = False
-        self.fit_to_view()
+        self.preserve_exact_size = preserve_dimensions  # Set flag for resizeEvent
+        if not preserve_dimensions:
+            self.fit_to_view()
+        else:
+            # Keep actual image size (1:1 pixel ratio) - don't auto-fit to viewport
+            print(f"Preserving exact dimensions: {qimg.width()}x{qimg.height()}")
+            # Center the image in viewport without scaling
+            widget_size = self.size()
+            img_w, img_h = qimg.width(), qimg.height()
+            self._offset = QtCore.QPoint((widget_size.width() - img_w) // 2, (widget_size.height() - img_h) // 2)
         self.update()
 
     def paintEvent(self, event):
@@ -837,30 +859,31 @@ class ViewportWidget(QtWidgets.QWidget):
         if (self.editing_contour_index >= 0 and 
             self.editing_contour_index < len(self.contours) and
             self.contour_edit_handles):
-            
+
             # Update handles in case zoom/pan changed
             self.update_editing_handles()
-            
+
             contour_type = self.contour_types[self.editing_contour_index] if self.editing_contour_index < len(self.contour_types) else 'polygon'
-            
+
             # Draw edit handles
             handle_pen = QtGui.QPen(QtGui.QColor(255, 255, 255), 2)
             p.setPen(handle_pen)
-            
+
             for i, handle_pos in enumerate(self.contour_edit_handles):
                 # Highlight currently dragged vertex or side
-                if i == self.dragging_vertex_index or i == self.dragging_side_index + len(self.contours[self.editing_contour_index]):
+                active_side_index = (self.dragging_side_index + len(self.contours[self.editing_contour_index]) if self.dragging_side_index >= 0 else -999)
+                if i == self.dragging_vertex_index or i == active_side_index:
                     p.setBrush(QtGui.QBrush(QtGui.QColor(255, 200, 0)))  # Gold for active
                 else:
                     # Different colors for vertex vs side handles on rectangles
                     if contour_type == 'rectangle' and len(self.contours[self.editing_contour_index]) == 4:
                         if i < 4:  # Vertex handles
                             p.setBrush(QtGui.QBrush(QtGui.QColor(80, 160, 255)))  # Blue for vertices
-                        else:  # Side handles (midpoints)
+                        else:
                             p.setBrush(QtGui.QBrush(QtGui.QColor(120, 255, 120)))  # Green for sides
                     else:
                         p.setBrush(QtGui.QBrush(QtGui.QColor(80, 160, 255)))  # Blue for normal
-                
+
                 # Special rendering for geometric shapes
                 if contour_type in ['circle', 'ellipse'] and i == 0:
                     # Draw center as crosshair (X)
@@ -894,7 +917,7 @@ class ViewportWidget(QtWidgets.QWidget):
                             self.handle_size
                         )
                         p.drawEllipse(handle_rect)
-            
+
             # Draw corner radius handles while editing polygon/rectangle
             self.draw_corner_radius_handles(p)
 
@@ -922,7 +945,7 @@ class ViewportWidget(QtWidgets.QWidget):
                             for pt in wpts[1:]:
                                 path.lineTo(pt)
                             p.drawPath(path)
-            
+
             # Draw the selected contour on top again to ensure visibility
             if (self.editing_contour_index < len(self.contours)):
                 selected_effective = self.get_effective_contours()[self.editing_contour_index]
@@ -1001,6 +1024,76 @@ class ViewportWidget(QtWidgets.QWidget):
             p.drawEllipse(QtCore.QPointF(sp.x(), sp.y()), 5, 5)
             p.drawEllipse(QtCore.QPointF(ep.x(), ep.y()), 5, 5)
 
+        # ruler - show current drawing line
+        if self._ruler_drawing and self._ruler_start and self._ruler_end:
+            sp = self.image_to_widget(self._ruler_start)
+            ep = self.image_to_widget(self._ruler_end)
+            pen = QtGui.QPen(QtGui.QColor(255, 120, 60), 2)  # Orange color for ruler
+            p.setPen(pen)
+            p.drawLine(QtCore.QPointF(sp.x(), sp.y()), QtCore.QPointF(ep.x(), ep.y()))
+            p.setBrush(QtGui.QColor(255, 120, 60))
+            p.drawEllipse(QtCore.QPointF(sp.x(), sp.y()), 4, 4)
+            p.drawEllipse(QtCore.QPointF(ep.x(), ep.y()), 4, 4)
+
+        # ruler lines - show all saved ruler lines with dimensions
+        for i, ruler_line in enumerate(self.ruler_lines):
+            # Check if this ruler line is hidden
+            try:
+                mw = self.window()
+                # Find ruler line index in layers (rulers come after contours)
+                ruler_layer_index = len(self.contours) + i
+                is_hidden = mw.layers_panel.is_layer_hidden(ruler_layer_index) if hasattr(mw, 'layers_panel') else False
+            except Exception:
+                is_hidden = False
+            
+            # Skip hidden ruler lines
+            if is_hidden:
+                continue
+                
+            sp = self.image_to_widget(ruler_line['start'])
+            ep = self.image_to_widget(ruler_line['end'])
+            
+            # Highlight the line being edited
+            if i == self._editing_ruler_index:
+                pen = QtGui.QPen(QtGui.QColor(255, 150, 0), 3)  # Brighter/thicker for editing
+                p.setBrush(QtGui.QColor(255, 150, 0))
+                # Draw larger handles for editing
+                p.setPen(pen)
+                p.drawLine(QtCore.QPointF(sp.x(), sp.y()), QtCore.QPointF(ep.x(), ep.y()))
+                p.drawEllipse(QtCore.QPointF(sp.x(), sp.y()), 6, 6)
+                p.drawEllipse(QtCore.QPointF(ep.x(), ep.y()), 6, 6)
+            else:
+                pen = QtGui.QPen(QtGui.QColor(255, 80, 40), 2)  # Normal color for saved lines
+                p.setPen(pen)
+                p.drawLine(QtCore.QPointF(sp.x(), sp.y()), QtCore.QPointF(ep.x(), ep.y()))
+            
+            # Draw dimension text
+            mid_x = (sp.x() + ep.x()) / 2
+            mid_y = (sp.y() + ep.y()) / 2
+            real_length = ruler_line['real_length_mm']
+            
+            # Format dimension text
+            if real_length >= 1000:
+                dim_text = f"{real_length/1000:.2f}m"
+            elif real_length >= 1:
+                dim_text = f"{real_length:.1f}mm"
+            else:
+                dim_text = f"{real_length:.2f}mm"
+            
+            # Draw text background for readability
+            font = QtGui.QFont('Arial', 9)
+            p.setFont(font)
+            text_rect = p.boundingRect(QtCore.QRect(), QtCore.Qt.AlignCenter, dim_text)
+            text_rect.moveCenter(QtCore.QPoint(int(mid_x), int(mid_y - 15)))
+            
+            p.setBrush(QtGui.QColor(0, 0, 0, 150))  # Semi-transparent black background
+            p.setPen(QtCore.Qt.NoPen)
+            p.drawRect(text_rect.adjusted(-3, -1, 3, 1))
+            
+            # Draw text
+            p.setPen(QtGui.QColor(255, 255, 255))  # White text
+            p.drawText(text_rect, QtCore.Qt.AlignCenter, dim_text)
+
         # loupe: show during handle drag, drawing mode (when over image), measurement
         show_loupe_basic = (self.dragging_handle is not None) or self._measuring
         # Drawing mode: show loupe only when cursor is inside gold region (image area)
@@ -1018,10 +1111,16 @@ class ViewportWidget(QtWidgets.QWidget):
         show_loupe_edit_measure = (self._dragging_measure_point is not None or 
                                   self._pending_measurement or
                                   (self._showing_saved_measure and self._last_mouse_pos is not None))
+        # Ruler mode: show loupe when drawing ruler lines
+        show_loupe_ruler = (self.active_tool == 'ruler' and 
+                           self._last_mouse_pos and 
+                           self.is_point_over_image(self._last_mouse_pos))
+        # Edit ruler mode: show loupe when editing existing ruler line points
+        show_loupe_edit_ruler = (self._dragging_ruler_point is not None)
         
         # Combine all loupe conditions - Set Measure mode should always show loupe when over image
         show_loupe = (show_loupe_basic or show_loupe_drawing or show_loupe_editing or 
-                     show_loupe_set_measure or show_loupe_edit_measure)
+                     show_loupe_set_measure or show_loupe_edit_measure or show_loupe_ruler or show_loupe_edit_ruler)
         
         # For loupe positioning: use actual mouse position, with fallback for editing mode
         loupe_pos = self._last_mouse_pos
@@ -1281,7 +1380,8 @@ class ViewportWidget(QtWidgets.QWidget):
         self.update()
 
     def resizeEvent(self, event):
-        if not self._user_zoomed:
+        # Only auto-fit if user hasn't manually zoomed AND we don't need to preserve exact size
+        if not self._user_zoomed and not self.preserve_exact_size:
             self.fit_to_view()
         super().resizeEvent(event)
 
@@ -1379,6 +1479,11 @@ class ViewportWidget(QtWidgets.QWidget):
                     if QtCore.QLineF(event.pos(), wpt).length() <= self.handle_radius + 4:
                         self.dragging_handle = i
                         return
+                
+                # Right click on quad to set manual dimensions
+                if event.button() == QtCore.Qt.RightButton:
+                    self.show_quad_dimensions_dialog()
+                    return
 
             if self.active_tool == 'set_size':
                 img_pt = self.widget_to_image(event.pos())
@@ -1410,6 +1515,62 @@ class ViewportWidget(QtWidgets.QWidget):
                 self.update()
                 return
 
+            if self.active_tool == 'ruler':
+                # Check if we have pixels_per_mm calibration from Set Measure
+                parent_window = self.parent()
+                if not (parent_window and hasattr(parent_window, 'pixels_per_mm') and parent_window.pixels_per_mm):
+                    QtWidgets.QMessageBox.warning(self, 'Ruler Tool', 
+                        'Please use "Set Measure" first to calibrate the scale before using the Ruler tool.')
+                    return
+                
+                img_pt = self.widget_to_image(event.pos())
+                
+                # Check if we're clicking on existing ruler line endpoints (for editing)
+                for i, ruler_line in enumerate(self.ruler_lines):
+                    start_widget = self.image_to_widget(ruler_line['start'])
+                    end_widget = self.image_to_widget(ruler_line['end'])
+                    
+                    # Right click to delete ruler line
+                    if event.button() == QtCore.Qt.RightButton:
+                        # Check if clicking on the line (within reasonable distance)
+                        line_widget = QtCore.QLineF(start_widget, end_widget)
+                        distance_to_line = self.distance_point_to_line(event.pos(), line_widget)
+                        if distance_to_line <= 10:  # 10 pixel tolerance
+                            reply = QtWidgets.QMessageBox.question(
+                                self, 'Delete Ruler Line', 
+                                f'Delete ruler line ({ruler_line["real_length_mm"]:.1f}mm)?',
+                                QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+                                QtWidgets.QMessageBox.No
+                            )
+                            if reply == QtWidgets.QMessageBox.Yes:
+                                self.ruler_lines.pop(i)
+                                self.update()
+                            return
+                    
+                    # Left click to edit endpoints
+                    elif event.button() == QtCore.Qt.LeftButton:
+                        # Check if clicking near start point
+                        if QtCore.QLineF(event.pos(), start_widget).length() <= self.handle_radius + 4:
+                            self._editing_ruler_index = i
+                            self._dragging_ruler_point = 'start'
+                            if self.main_window:
+                                self.main_window.update_mode_label()
+                            return
+                        # Check if clicking near end point  
+                        elif QtCore.QLineF(event.pos(), end_widget).length() <= self.handle_radius + 4:
+                            self._editing_ruler_index = i
+                            self._dragging_ruler_point = 'end'
+                            if self.main_window:
+                                self.main_window.update_mode_label()
+                            return
+                
+                # Start drawing new ruler line (if not clicking on existing endpoints)
+                self._ruler_drawing = True
+                self._ruler_start = QtCore.QPointF(img_pt.x(), img_pt.y())
+                self._ruler_end = QtCore.QPointF(img_pt.x(), img_pt.y())
+                self.update()
+                return
+
             if self.active_tool == 'add_contour':
                 img_pt = self.widget_to_image(event.pos())
                 
@@ -1432,7 +1593,7 @@ class ViewportWidget(QtWidgets.QWidget):
                             reason = ''
                             fixed_contour = None
                             
-                            if Polygon is not None:
+                            if Polygon is not None and len(poly_px) >= 4:
                                 shp = Polygon(poly_px)
                                 if not shp.is_valid:
                                     # Try to automatically fix self-intersections
@@ -1462,7 +1623,7 @@ class ViewportWidget(QtWidgets.QWidget):
                                             try:
                                                 mw = self.window()
                                                 if hasattr(mw, 'add_layer'):
-                                                    mw.add_layer(f'Contour {len(self.contours)}')
+                                                    mw.add_layer(self.contours[-1])
                                             except Exception as e:
                                                 print(f"Layer add error: {e}")
                                             self.update()
@@ -1817,9 +1978,35 @@ class ViewportWidget(QtWidgets.QWidget):
             self.update()
             return
 
+        if self._dragging_ruler_point is not None and (event.buttons() & QtCore.Qt.LeftButton):
+            img_pt = self.widget_to_image(event.pos())
+            if self._editing_ruler_index >= 0 and self._editing_ruler_index < len(self.ruler_lines):
+                ruler_line = self.ruler_lines[self._editing_ruler_index]
+                if self._dragging_ruler_point == 'start':
+                    ruler_line['start'] = QtCore.QPointF(img_pt.x(), img_pt.y())
+                elif self._dragging_ruler_point == 'end':
+                    ruler_line['end'] = QtCore.QPointF(img_pt.x(), img_pt.y())
+                
+                # Recalculate real length
+                dx = ruler_line['end'].x() - ruler_line['start'].x()
+                dy = ruler_line['end'].y() - ruler_line['start'].y()
+                dist_pixels = math.hypot(dx, dy)
+                parent_window = self.parent()
+                if parent_window and hasattr(parent_window, 'pixels_per_mm') and parent_window.pixels_per_mm:
+                    ruler_line['real_length_mm'] = dist_pixels / parent_window.pixels_per_mm
+                
+            self.update()
+            return
+
         if self._measuring:
             img_pt = self.widget_to_image(event.pos())
             self._measure_end = QtCore.QPointF(img_pt.x(), img_pt.y())
+            self.update()
+            return
+
+        if self._ruler_drawing:
+            img_pt = self.widget_to_image(event.pos())
+            self._ruler_end = QtCore.QPointF(img_pt.x(), img_pt.y())
             self.update()
             return
 
@@ -2001,6 +2188,14 @@ class ViewportWidget(QtWidgets.QWidget):
             self.update()
             return
 
+        if self._dragging_ruler_point is not None and event.button() == QtCore.Qt.LeftButton:
+            self._dragging_ruler_point = None
+            self._editing_ruler_index = -1
+            if self.main_window:
+                self.main_window.update_mode_label()
+            self.update()
+            return
+
         if self._measuring and event.button() == QtCore.Qt.LeftButton:
             self._pending_measurement = True  # Keep Edit Measure mode until dialog confirmation
             if self.main_window:
@@ -2021,6 +2216,37 @@ class ViewportWidget(QtWidgets.QWidget):
             self.update()
             return
 
+        if self._ruler_drawing and event.button() == QtCore.Qt.LeftButton:
+            # Complete ruler line and calculate real length
+            if self._ruler_start and self._ruler_end:
+                dx = self._ruler_end.x() - self._ruler_start.x()
+                dy = self._ruler_end.y() - self._ruler_start.y()
+                dist_pixels = math.hypot(dx, dy)
+                
+                # Convert to real world dimensions using pixels_per_mm from Set Measure
+                parent_window = self.parent()
+                if parent_window and hasattr(parent_window, 'pixels_per_mm') and parent_window.pixels_per_mm:
+                    real_length_mm = dist_pixels / parent_window.pixels_per_mm
+                    
+                    # Store the ruler line with real dimensions
+                    ruler_line = {
+                        'start': QtCore.QPointF(self._ruler_start),
+                        'end': QtCore.QPointF(self._ruler_end),
+                        'real_length_mm': real_length_mm
+                    }
+                    self.ruler_lines.append(ruler_line)
+                    
+                    # Add ruler line to layers panel
+                    if hasattr(self.window(), 'add_ruler_layer'):
+                        self.window().add_ruler_layer(len(self.ruler_lines) - 1, real_length_mm)
+                    
+            # Clear drawing state
+            self._ruler_drawing = False
+            self._ruler_start = None
+            self._ruler_end = None
+            self.update()
+            return
+
         # Handle geometric shape completion
         if (self.active_tool == 'add_contour' and 
             self.contour_mode in ['circle', 'ellipse', 'rectangle'] and 
@@ -2036,9 +2262,41 @@ class ViewportWidget(QtWidgets.QWidget):
             elif self.contour_mode == 'rectangle':
                 shape_points = self.generate_rectangle_contour(self.shape_start_point, self.shape_current_point)
             
-            # Validate the shape
+            # Validate the shape and ignore zero-size clicks
             if len(shape_points) >= 3:
-                self.contours.append(shape_points)
+                add_shape = True
+                # For circle: ensure radius > 0
+                if self.contour_mode == 'circle' and self.geometric_radii:
+                    try:
+                        # radius was computed and appended below; compute candidate radius
+                        dx = self.shape_current_point.x() - self.shape_start_point.x()
+                        dy = self.shape_current_point.y() - self.shape_start_point.y()
+                        radius = math.hypot(dx, dy)
+                        if radius <= 0.0:
+                            add_shape = False
+                    except Exception:
+                        pass
+                # For ellipse: ensure rx and ry > 0
+                if self.contour_mode == 'ellipse':
+                    try:
+                        rx = abs(self.shape_current_point.x() - self.shape_start_point.x())
+                        ry = abs(self.shape_current_point.y() - self.shape_start_point.y())
+                        if rx <= 0.0 or ry <= 0.0:
+                            add_shape = False
+                    except Exception:
+                        pass
+                # For rectangle: ensure width and height > 0
+                if self.contour_mode == 'rectangle':
+                    try:
+                        w = abs(self.shape_current_point.x() - self.shape_start_point.x())
+                        h = abs(self.shape_current_point.y() - self.shape_start_point.y())
+                        if w <= 0.0 or h <= 0.0:
+                            add_shape = False
+                    except Exception:
+                        pass
+
+                if add_shape:
+                    self.contours.append(shape_points)
                 
                 # Store contour type and geometric data
                 self.contour_types.append(self.contour_mode)
@@ -2107,6 +2365,12 @@ class ViewportWidget(QtWidgets.QWidget):
         scale_x = widget_size.width() / img_w
         scale_y = widget_size.height() / img_h
         self._zoom = min(scale_x, scale_y) * 0.95
+        
+        # Debug: Check if viewport preserves proportions
+        print(f"Viewport fit: widget={widget_size.width()}x{widget_size.height()}, image={img_w}x{img_h}")
+        print(f"Scale factors: x={scale_x:.3f}, y={scale_y:.3f}, chosen={self._zoom:.3f}")
+        print(f"Image aspect ratio: {img_w/img_h:.3f}")
+        
         w = int(img_w * self._zoom)
         h = int(img_h * self._zoom)
         self._offset = QtCore.QPoint((widget_size.width() - w) // 2, (widget_size.height() - h) // 2)
@@ -2129,6 +2393,36 @@ class ViewportWidget(QtWidgets.QWidget):
                  0 <= img_pt.y() < self._pixmap.height())
         
         return result
+
+    def distance_point_to_line(self, point: QtCore.QPointF, line: QtCore.QLineF) -> float:
+        """Calculate the perpendicular distance from a point to a line"""
+        # Vector from line start to point
+        px = point.x() - line.x1()
+        py = point.y() - line.y1()
+        
+        # Line direction vector
+        dx = line.x2() - line.x1()
+        dy = line.y2() - line.y1()
+        
+        # Line length squared
+        line_length_sq = dx * dx + dy * dy
+        
+        if line_length_sq == 0:
+            # Line is a point, return distance to that point
+            return math.hypot(px, py)
+        
+        # Project point onto line (parameter t)
+        t = (px * dx + py * dy) / line_length_sq
+        
+        # Clamp t to line segment
+        t = max(0, min(1, t))
+        
+        # Find closest point on line segment
+        closest_x = line.x1() + t * dx
+        closest_y = line.y1() + t * dy
+        
+        # Return distance from point to closest point on line
+        return math.hypot(point.x() - closest_x, point.y() - closest_y)
 
     def is_in_drawing_mode(self) -> bool:
         """Tryb rysowania: gdy Add Contour tool jest aktywny i pojawiają się ikonki"""
@@ -2218,6 +2512,13 @@ class ViewportWidget(QtWidgets.QWidget):
             self._last_mouse_pos = None
             self._dragging_measure_point = None
             self._showing_saved_measure = False
+        if prev == 'ruler' and tool_name != 'ruler':
+            # Clear ruler drawing state when exiting ruler mode
+            self._ruler_drawing = False
+            self._ruler_start = None
+            self._ruler_end = None
+            self._editing_ruler_index = -1
+            self._dragging_ruler_point = None
         if prev == 'add_contour' and tool_name != 'add_contour':
             self.current_contour = []
             self.shape_start_point = None
@@ -2254,12 +2555,160 @@ class ViewportWidget(QtWidgets.QWidget):
 
     def set_quad(self, quad_points: List[Tuple[float, float]]):
         self.quad = [QtCore.QPointF(float(x), float(y)) for (x, y) in quad_points]
+        # Reset manual dimensions when quad changes
+        self.quad_manual_width = None
+        self.quad_manual_height = None
         self.update()
 
     def get_quad(self) -> Optional[List[Tuple[float, float]]]:
         if not self.quad:
             return None
         return [(p.x(), p.y()) for p in self.quad]
+
+    def set_quad_manual_dimensions(self, width_mm: Optional[float], height_mm: Optional[float]):
+        """Set manual real-world dimensions for quad edges"""
+        self.quad_manual_width = width_mm if width_mm and width_mm > 0 else None
+        self.quad_manual_height = height_mm if height_mm and height_mm > 0 else None
+        print(f"Manual quad dimensions set: width={self.quad_manual_width}mm, height={self.quad_manual_height}mm")
+
+    def get_quad_manual_dimensions(self) -> Tuple[Optional[float], Optional[float]]:
+        """Get manual dimensions for quad edges"""
+        return (self.quad_manual_width, self.quad_manual_height)
+
+    def get_viewport_snapshot(self):
+        """Return a QImage snapshot of the viewport for use in previews.
+        
+        Creates a rendered snapshot of the widget that includes all overlays
+        (contours, handles, etc.) as they appear in the viewport.
+        """
+        try:
+            if self._pixmap is None:
+                return None
+
+            # Create offscreen image at widget size
+            widget_size = self.size()
+            img = QtGui.QImage(widget_size, QtGui.QImage.Format_ARGB32)
+            img.fill(QtCore.Qt.transparent)
+
+            # Render the entire widget to the image
+            painter = QtGui.QPainter(img)
+            painter.setRenderHint(QtGui.QPainter.Antialiasing, True)
+            
+            try:
+                # Render the widget exactly as it appears on screen
+                self.render(painter)
+            except Exception as e:
+                print(f"Widget render failed: {e}")
+                # Fallback: manually paint similar to paintEvent
+                painter.fillRect(img.rect(), QtGui.QColor(24, 24, 24))
+                if self._pixmap:
+                    w = int(self._pixmap.width() * self._zoom)
+                    h = int(self._pixmap.height() * self._zoom)
+                    painter.drawPixmap(QtCore.QRect(self._offset, QtCore.QSize(w, h)), self._pixmap)
+            finally:
+                painter.end()
+
+            # Crop to just the image area if possible
+            if self._pixmap and not img.isNull():
+                try:
+                    # Calculate image bounds in widget coordinates
+                    w = int(self._pixmap.width() * self._zoom)
+                    h = int(self._pixmap.height() * self._zoom)
+                    image_rect = QtCore.QRect(self._offset, QtCore.QSize(w, h))
+                    
+                    # Ensure rect is within widget bounds
+                    widget_rect = QtCore.QRect(0, 0, widget_size.width(), widget_size.height())
+                    crop_rect = image_rect.intersected(widget_rect)
+                    
+                    if not crop_rect.isEmpty() and crop_rect.width() > 10 and crop_rect.height() > 10:
+                        # Crop and scale back to original image size
+                        cropped = img.copy(crop_rect)
+                        if not cropped.isNull():
+                            # Scale to original image dimensions for consistent texture size
+                            scaled = cropped.scaled(
+                                self._pixmap.width(), 
+                                self._pixmap.height(),
+                                QtCore.Qt.IgnoreAspectRatio,
+                                QtCore.Qt.SmoothTransformation
+                            )
+                            return scaled
+                except Exception as e:
+                    print(f"Crop failed: {e}")
+                    pass
+
+            return img
+
+        except Exception as e:
+            print(f"Snapshot failed: {e}")
+            # Final fallback to raw pixmap
+            try:
+                if isinstance(self._pixmap, QtGui.QPixmap):
+                    return self._pixmap.toImage()
+                return QtGui.QPixmap(self._pixmap).toImage()
+            except Exception:
+                return None
+
+    def show_quad_dimensions_dialog(self):
+        """Show dialog to input manual dimensions for quad edges"""
+        if not self.quad or len(self.quad) != 4:
+            return
+            
+        dialog = QtWidgets.QDialog(self)
+        dialog.setWindowTitle("Set Quad Dimensions")
+        dialog.setFixedSize(300, 200)
+        
+        layout = QtWidgets.QVBoxLayout(dialog)
+        
+        # Current values
+        curr_width, curr_height = self.get_quad_manual_dimensions()
+        
+        # Width input
+        layout.addWidget(QtWidgets.QLabel("Right edge real width (mm):"))
+        width_input = QtWidgets.QDoubleSpinBox()
+        width_input.setRange(0.1, 10000.0)
+        width_input.setDecimals(2)
+        width_input.setSuffix(" mm")
+        if curr_width:
+            width_input.setValue(curr_width)
+        layout.addWidget(width_input)
+        
+        # Height input
+        layout.addWidget(QtWidgets.QLabel("Top edge real height (mm):"))
+        height_input = QtWidgets.QDoubleSpinBox()
+        height_input.setRange(0.1, 10000.0)
+        height_input.setDecimals(2)
+        height_input.setSuffix(" mm")
+        if curr_height:
+            height_input.setValue(curr_height)
+        layout.addWidget(height_input)
+        
+        # Buttons
+        buttons = QtWidgets.QDialogButtonBox(
+            QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel | QtWidgets.QDialogButtonBox.Reset
+        )
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        
+        # Reset button
+        reset_btn = buttons.button(QtWidgets.QDialogButtonBox.Reset)
+        def on_reset():
+            width_input.setValue(0.0)
+            height_input.setValue(0.0)
+        reset_btn.clicked.connect(on_reset)
+        
+        layout.addWidget(buttons)
+        
+        if dialog.exec() == QtWidgets.QDialog.Accepted:
+            width_val = width_input.value() if width_input.value() > 0 else None
+            height_val = height_input.value() if height_input.value() > 0 else None
+            self.set_quad_manual_dimensions(width_val, height_val)
+            
+            # Update status
+            if self.main_window:
+                if width_val or height_val:
+                    self.main_window.status.showMessage(f"Manual quad dimensions: {width_val or 'auto'}mm × {height_val or 'auto'}mm")
+                else:
+                    self.main_window.status.showMessage("Manual quad dimensions cleared")
 
 
 class MainWindow(QtWidgets.QMainWindow):
@@ -2481,6 +2930,32 @@ class MainWindow(QtWidgets.QMainWindow):
                 path.addRoundedRect(rect_margin, rect_margin, rect_size, rect_size, corner_radius, corner_radius)
                 p.drawPath(path)
                 
+            elif symbol == 'tape_measure':
+                # Tape measure / ruler tool - measuring tape icon
+                pen.setWidth(2)
+                p.setPen(pen)
+                # Main diagonal line 
+                p.drawLine(margin + 4, size - margin - 4, size - margin - 4, margin + 4)
+                
+                pen.setWidth(1)
+                p.setPen(pen)
+                # Measurement marks along the line
+                for i in range(4):
+                    t = (i + 1) / 5.0
+                    x = margin + 4 + t * (inner_size - 8)
+                    y = size - margin - 4 - t * (inner_size - 8)
+                    offset = 3 if i % 2 == 0 else 2  # Alternating tick sizes
+                    # Perpendicular tick marks
+                    dx = offset * 0.707  # cos(45°)
+                    dy = offset * 0.707  # sin(45°)
+                    p.drawLine(x - dx, y - dy, x + dx, y + dy)
+                
+                # Small dimension text indicator
+                mid_x = size // 2 + 2
+                mid_y = size // 2 - 2
+                p.drawLine(mid_x - 3, mid_y, mid_x + 3, mid_y)
+                p.drawLine(mid_x, mid_y - 2, mid_x, mid_y + 2)
+                
             p.end()
             return QtGui.QIcon(pix)
 
@@ -2494,6 +2969,7 @@ class MainWindow(QtWidgets.QMainWindow):
         
         # MEASUREMENT TOOLS (Orange/Yellow tones) 
         icon_set_size = make_blender_style_icon('ruler', '#FFB74D')  # Orange - measurement
+        icon_ruler = make_blender_style_icon('tape_measure', '#FF8A65')  # Light orange - ruler lines
         
     # CONTOUR TOOLS (Green tones)
         icon_add = make_blender_style_icon('polygon', '#66BB6A')     # Green - polygon
@@ -2517,6 +2993,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.action_set_size = QtGui.QAction(icon_set_size, 'Set Measure', self)
         self.action_set_size.setToolTip('Measure and set scale')
         self.action_set_size.setCheckable(True)
+
+        self.action_ruler = QtGui.QAction(icon_ruler, 'Ruler', self)
+        self.action_ruler.setToolTip('Draw measurement lines with real dimensions')
+        self.action_ruler.setCheckable(True)
+        self.action_ruler.setEnabled(False)  # Disabled until Set Measure is done
 
         self.action_add_contour = QtGui.QAction(icon_add, 'Polygon', self)
         self.action_add_contour.setToolTip('Draw polygon contour')
@@ -2543,6 +3024,7 @@ class MainWindow(QtWidgets.QMainWindow):
         mode_group.setExclusive(True)
         mode_group.addAction(self.action_quad)
         mode_group.addAction(self.action_set_size)
+        mode_group.addAction(self.action_ruler)
         mode_group.addAction(self.action_add_contour)
         mode_group.addAction(self.action_add_circle)
         mode_group.addAction(self.action_add_ellipse)
@@ -2552,6 +3034,7 @@ class MainWindow(QtWidgets.QMainWindow):
         # Connect actions to contour mode switching
         self.action_quad.toggled.connect(lambda checked: self.viewport.set_active_tool('quad' if checked else None))
         self.action_set_size.toggled.connect(lambda checked: self.viewport.set_active_tool('set_size' if checked else None))
+        self.action_ruler.toggled.connect(lambda checked: self.viewport.set_active_tool('ruler' if checked else None))
         
         def set_contour_mode(mode, checked):
             if checked:
@@ -2570,6 +3053,7 @@ class MainWindow(QtWidgets.QMainWindow):
         left_toolbar.addAction(self.action_quad)
         left_toolbar.addAction(self.action_rectify)
         left_toolbar.addAction(self.action_set_size)
+        left_toolbar.addAction(self.action_ruler)
         left_toolbar.addSeparator()  # Visual separator for contour tools
         left_toolbar.addAction(self.action_add_contour)
         left_toolbar.addAction(self.action_add_circle)
@@ -2582,6 +3066,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.action_quad.setShortcut('1')
         self.action_rectify.setShortcut('2')
         self.action_set_size.setShortcut('3')
+        self.action_ruler.setShortcut('R')
         self.action_add_contour.setShortcut('4')
         self.action_add_circle.setShortcut('5')
         self.action_add_ellipse.setShortcut('6')
@@ -2599,6 +3084,7 @@ class MainWindow(QtWidgets.QMainWindow):
         
         # Track hidden layers
         self.hidden_layers = set()
+        self.hidden_rulers = set()  # Track hidden ruler lines by index
 
         # file menu
         file_menu = self.menuBar().addMenu('&File')
@@ -2673,14 +3159,20 @@ class MainWindow(QtWidgets.QMainWindow):
         elif self.viewport._measuring or self.viewport._pending_measurement or self.viewport._dragging_measure_point is not None:
             self.mode_label.setText("📐 Edit Measure")
             self.mode_label.setStyleSheet("QLabel { color: #E91E63; font-weight: bold; }")
+        elif self.viewport._dragging_ruler_point is not None or self.viewport._editing_ruler_index >= 0:
+            self.mode_label.setText("📏 Edit Ruler")
+            self.mode_label.setStyleSheet("QLabel { color: #FF6D00; font-weight: bold; }")
         elif self.viewport.is_in_drawing_mode():
             self.mode_label.setText("✏️ Drawing Mode")
             self.mode_label.setStyleSheet("QLabel { color: #2196F3; font-weight: bold; }")
         elif self.viewport.active_tool == 'set_size':
-            self.mode_label.setText("� Set Measure")
+            self.mode_label.setText("📏 Set Measure")
             self.mode_label.setStyleSheet("QLabel { color: #FF9800; font-weight: bold; }")
+        elif self.viewport.active_tool == 'ruler':
+            self.mode_label.setText("📐 Ruler")
+            self.mode_label.setStyleSheet("QLabel { color: #FF8A65; font-weight: bold; }")
         elif self.viewport.active_tool == 'quad':
-            self.mode_label.setText("� Rectify")
+            self.mode_label.setText("🔳 Rectify")
             self.mode_label.setStyleSheet("QLabel { color: #9C27B0; font-weight: bold; }")
         else:
             self.mode_label.setText("🖱️ View Mode")
@@ -2711,6 +3203,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.action_add_circle.setEnabled(enabled)
         self.action_add_ellipse.setEnabled(enabled)
         self.action_add_rect.setEnabled(enabled)
+        # Enable ruler when contours are enabled (after Set Measure is done)
+        self.action_ruler.setEnabled(enabled)
     # No dedicated rounded corners action anymore
 
     def load_image_dialog(self):
@@ -2864,22 +3358,85 @@ class MainWindow(QtWidgets.QMainWindow):
             try:
                 # Use effective contours (with rounded corners) for preview
                 effective_contours = self.viewport.get_effective_contours()
-                self.stl_preview_window.set_contours(effective_contours, self.pixels_per_mm, self.hidden_layers)
+                print(f"Auto-refreshing STL preview: {len(effective_contours)} contours, ppm={self.pixels_per_mm}")
+                
+                # Get viewport snapshot for background plane
+                try:
+                    viewport_snapshot = self.viewport.get_viewport_snapshot()
+                    if viewport_snapshot is not None:
+                        print(f"Got viewport snapshot: {viewport_snapshot.width()}x{viewport_snapshot.height()}")
+                    else:
+                        print("No viewport snapshot available")
+                except Exception as e:
+                    print(f"Failed to get viewport snapshot: {e}")
+                    viewport_snapshot = None
+                
+                # Pass snapshot as viewport_image to set_contours
+                if viewport_snapshot is not None:
+                    self.stl_preview_window.set_contours((effective_contours, viewport_snapshot), self.pixels_per_mm, self.hidden_layers)
+                else:
+                    self.stl_preview_window.set_contours(effective_contours, self.pixels_per_mm, self.hidden_layers)
             except Exception as e:
                 print(f"Auto-refresh STL preview failed: {e}")
 
     def add_layer(self, contour: List[QtCore.QPointF]):
-        name = f'Contour {len(self.viewport.contours)}'
-        self.layers_panel.add_layer(name)
-        # Auto-refresh STL preview if open
-        self.auto_refresh_stl_preview()
+            # Accept either a contour object (list of QPointF) or a string layer name.
+            name = None
+            try:
+                # Prefer to derive the type name from viewport.contour_types when available
+                if hasattr(self, 'viewport') and hasattr(self.viewport, 'contour_types') and len(self.viewport.contour_types) > 0:
+                    # Use the most-recent contour type (the one that was just added)
+                    type_name = self.viewport.contour_types[-1]
+                    idx = len(self.viewport.contours)
+                    name = f"{type_name} {idx}"
+                else:
+                    # Fallback: if caller passed a string like 'Contour N', use it; otherwise fallback to generic label
+                    if isinstance(contour, str):
+                        name = contour
+                    else:
+                        name = f"Contour {len(self.viewport.contours) if hasattr(self, 'viewport') else 0}"
+            except Exception:
+                name = f"Contour {len(self.viewport.contours) if hasattr(self, 'viewport') else 0}"
+
+            self.layers_panel.add_layer(name)
+            # Auto-refresh STL preview if open
+            self.auto_refresh_stl_preview()
+
+    def add_ruler_layer(self, ruler_index: int):
+        """Add ruler line to layers panel"""
+        if ruler_index < len(self.viewport.ruler_lines):
+            ruler_line = self.viewport.ruler_lines[ruler_index]
+            real_length = ruler_line['real_length_mm']
+            
+            # Format name with dimension
+            if real_length >= 1000:
+                dim_text = f"{real_length/1000:.2f}m"
+            elif real_length >= 1:
+                dim_text = f"{real_length:.1f}mm"
+            else:
+                dim_text = f"{real_length:.2f}mm"
+            
+            name = f"📏 Ruler {ruler_index + 1} ({dim_text})"
+            self.layers_panel.add_layer(name, layer_type='ruler')
 
     def layer_visibility_changed(self, layer_index, is_hidden):
         """Called when layer visibility is toggled"""
-        if is_hidden:
-            self.hidden_layers.add(layer_index)
+        total_contours = len(self.viewport.contours)
+        
+        if layer_index < total_contours:
+            # This is a contour layer
+            if is_hidden:
+                self.hidden_layers.add(layer_index)
+            else:
+                self.hidden_layers.discard(layer_index)
         else:
-            self.hidden_layers.discard(layer_index)
+            # This is a ruler layer
+            ruler_index = layer_index - total_contours
+            if is_hidden:
+                self.hidden_rulers.add(ruler_index)
+            else:
+                self.hidden_rulers.discard(ruler_index)
+                
         self.viewport.update()
         # Auto-refresh STL preview if open
         self.auto_refresh_stl_preview()
@@ -2887,25 +3444,62 @@ class MainWindow(QtWidgets.QMainWindow):
     def delete_layer_by_index(self, layer_index):
         """Called when layer delete button is clicked"""
         try:
-            # Remove from contours
-            if 0 <= layer_index < len(self.viewport.contours):
+            total_contours = len(self.viewport.contours)
+            
+            if layer_index < total_contours:
+                # Deleting a contour layer
                 del self.viewport.contours[layer_index]
                 
+                # Update indices of remaining contours
+                for i in range(layer_index, len(self.viewport.contours)):
+                    contour = self.viewport.contours[i]
+                    # Update contour index in LayerItemWidget
+                    if i < len(self.layers_panel.layer_widgets):
+                        widget = self.layers_panel.layer_widgets[i]
+                        widget.layer_index = i
+                        # Update layer name to reflect new index and preserve type name when possible
+                        if hasattr(self.viewport, 'contour_types') and i < len(self.viewport.contour_types):
+                            type_name = self.viewport.contour_types[i]
+                            widget.name_label.setText(f'{type_name} {i+1}')
+                        else:
+                            widget.name_label.setText(f'Contour {i+1}')
+                
+                # Update hidden layers set after deletion (contours only)
+                self.hidden_layers = {i-1 if i > layer_index else i for i in self.hidden_layers if i != layer_index}
+                
+                # Update ruler layer indices in widgets (they shift down by 1)
+                ruler_start_index = len(self.viewport.contours)
+                for i, widget in enumerate(self.layers_panel.layer_widgets[ruler_start_index:], ruler_start_index):
+                    widget.layer_index = i
+                    
+            else:
+                # Deleting a ruler layer
+                ruler_index = layer_index - total_contours
+                if 0 <= ruler_index < len(self.viewport.ruler_lines):
+                    del self.viewport.ruler_lines[ruler_index]
+                    
+                    # Update ruler layer indices in widgets
+                    ruler_start_index = len(self.viewport.contours)
+                    for i, widget in enumerate(self.layers_panel.layer_widgets[ruler_start_index:], ruler_start_index):
+                        widget.layer_index = i
+                        # Update ruler name with new index
+                        if i >= ruler_start_index:
+                            ruler_idx = i - ruler_start_index
+                            if ruler_idx < len(self.viewport.ruler_lines):
+                                real_length = self.viewport.ruler_lines[ruler_idx]['real_length_mm']
+                                if real_length >= 1000:
+                                    dim_text = f"{real_length/1000:.2f}m"
+                                elif real_length >= 1:
+                                    dim_text = f"{real_length:.1f}mm"
+                                else:
+                                    dim_text = f"{real_length:.2f}mm"
+                                widget.name_label.setText(f'Ruler {ruler_idx+1} ({dim_text})')
+                    
+                    # Update hidden rulers set after deletion
+                    self.hidden_rulers = {i-1 if i > ruler_index else i for i in self.hidden_rulers if i != ruler_index}
+            
             # Remove from layers panel
             self.layers_panel.remove_layer(layer_index)
-            
-            # Update indices of remaining contours
-            for i in range(layer_index, len(self.viewport.contours)):
-                contour = self.viewport.contours[i]
-                # Update contour index in LayerItemWidget
-                if i < len(self.layers_panel.layer_widgets):
-                    widget = self.layers_panel.layer_widgets[i]
-                    widget.layer_index = i
-                    # Update layer name to reflect new index
-                    widget.name_label.setText(f'Contour {i}')
-            
-            # Update hidden layers set after deletion
-            self.hidden_layers = {i-1 if i > layer_index else i for i in self.hidden_layers if i != layer_index}
             
             self.viewport.update()
             # Auto-refresh STL preview if open
@@ -2970,33 +3564,277 @@ class MainWindow(QtWidgets.QMainWindow):
         if cv2 is None or np is None:
             QtWidgets.QMessageBox.warning(self, 'Rectify', 'OpenCV is not available')
             return
-        
+
         quad = self.viewport.get_quad()
         if not quad:
             QtWidgets.QMessageBox.warning(self, 'Rectify', 'No quad selection found')
             return
-            
+
+        print(f"DEBUG: Raw quad coordinates: {quad}")
+
+        # Reset contours since geometry changes after rectify
         self.viewport.contours = []
         self.viewport.current_contour = []
-        # Auto-refresh STL preview if open (will clear preview since no contours)
         self.auto_refresh_stl_preview()
 
-        src = np.array(quad, dtype=np.float32)
-        # compute target width/height from edge lengths (top/bottom and left/right)
-        def dist(a, b):
-            return float(np.hypot(a[0] - b[0], a[1] - b[1]))
+        # 1) Order quad points TL,TR,BR,BL using enhanced centroid and angle method (Variant S Enhanced)
+        def _order_points_variant_s_enhanced(pts):
+            """Enhanced 4-point ordering with better precision"""
+            pts = np.asarray(pts, dtype=np.float32)
+            if len(pts) != 4:
+                raise ValueError("Expected exactly 4 points")
+            
+            print(f"Input points: {pts}")
+            
+            # Calculate centroid
+            cx = np.mean(pts[:, 0])
+            cy = np.mean(pts[:, 1])
+            print(f"Centroid: ({cx:.1f}, {cy:.1f})")
+            
+            # Calculate angles from centroid to each point
+            angles = []
+            for pt in pts:
+                angle = np.arctan2(pt[1] - cy, pt[0] - cx)
+                angles.append(angle)
+            
+            # Sort points by angle (starting from top-left quadrant)
+            sorted_indices = np.argsort(angles)
+            sorted_pts = pts[sorted_indices]
+            sorted_angles = np.array(angles)[sorted_indices]
+            
+            print(f"Sorted by angle: {sorted_angles}")
+            
+            # Find the most top-left point (smallest x+y sum)
+            sums = [pt[0] + pt[1] for pt in sorted_pts]
+            top_left_idx = np.argmin(sums)
+            
+            # Reorder starting from top-left, going clockwise
+            rect = np.zeros((4, 2), dtype=np.float32)
+            for i in range(4):
+                rect[i] = sorted_pts[(top_left_idx + i) % 4]
+            
+            # Verify order: TL should have smallest x+y, BR should have largest x+y
+            tl_sum = rect[0][0] + rect[0][1]  # top-left
+            br_sum = rect[2][0] + rect[2][1]  # bottom-right
+            
+            if tl_sum > br_sum:
+                # Order is reversed, flip it
+                rect = rect[::-1]
+                print("Reversed point order for correct TL->BR sequence")
+            
+            print(f"Enhanced ordered: TL={rect[0]}, TR={rect[1]}, BR={rect[2]}, BL={rect[3]}")
+            
+            # Validation: check if this makes a reasonable rectangle
+            # Calculate side lengths for validation
+            top_len = np.linalg.norm(rect[1] - rect[0])
+            right_len = np.linalg.norm(rect[2] - rect[1])
+            bottom_len = np.linalg.norm(rect[3] - rect[2])
+            left_len = np.linalg.norm(rect[0] - rect[3])
+            
+            print(f"Side lengths: top={top_len:.1f}, right={right_len:.1f}, bottom={bottom_len:.1f}, left={left_len:.1f}")
+            
+            # Check if opposite sides are roughly similar (perspective tolerance)
+            width_ratio = min(top_len, bottom_len) / max(top_len, bottom_len)
+            height_ratio = min(left_len, right_len) / max(left_len, right_len)
+            
+            if width_ratio < 0.3 or height_ratio < 0.3:
+                print(f"Warning: Extreme perspective distortion detected (ratios: {width_ratio:.2f}, {height_ratio:.2f})")
+            
+            return rect
 
-        widthA = dist(src[0], src[1])
-        widthB = dist(src[3], src[2])
-        heightA = dist(src[0], src[3])
-        heightB = dist(src[1], src[2])
-        maxW = max(1, int(max(widthA, widthB)))
-        maxH = max(1, int(max(heightA, heightB)))
-        pad_w = int(maxW * 0.10)
-        pad_h = int(maxH * 0.10)
-        W = maxW + 2 * pad_w
-        H = maxH + 2 * pad_h
-        dst = np.array([[pad_w, pad_h], [W - pad_w - 1, pad_h], [W - pad_w - 1, H - pad_h - 1], [pad_w, H - pad_h - 1]], dtype=np.float32)
+        # 2) Quad with 5% framing offset
+        src = _order_points_variant_s_enhanced(np.array(quad, dtype=np.float32))
+        
+        # Add 5% offset for better framing (expand from center)
+        quad_center = np.mean(src, axis=0)
+        framed_src = []
+        
+        for point in src:
+            # Vector from center to point
+            direction = point - quad_center
+            # Expand by 5% for framing
+            framed_point = quad_center + direction * 1.05
+            framed_src.append(framed_point)
+        
+        src = np.array(framed_src, dtype=np.float32)
+        
+        print(f"Quad framing: 5% offset from center")
+        print(f"Framed points: TL={src[0]}, TR={src[1]}, BR={src[2]}, BL={src[3]}")
+
+        # 3) GEOMETRIC LOCAL COORDINATE SYSTEM based on bottom edge (metodologia lokalna)
+        # Extract points in order: TL, TR, BR, BL
+        TL, TR, BR, BL = src[0], src[1], src[2], src[3]
+        
+        # 1) Define local coordinate system based on bottom edge
+        b = BR - BL  # base vector
+        b_norm = np.linalg.norm(b)
+        if b_norm < 1e-6:
+            raise ValueError("Bottom edge is degenerate")
+        
+        # Unit direction vectors
+        e_x = b / b_norm  # X axis along bottom edge
+        e_y = np.array([-e_x[1], e_x[0]])  # Y axis perpendicular to X
+        
+        print(f"Local coordinate system:")
+        print(f"  Base vector b = {b}")
+        print(f"  Unit X axis e_x = {e_x}")
+        print(f"  Unit Y axis e_y = {e_y}")
+        
+        # 2) Transform all points to local coordinates
+        def to_local(p):
+            rel = p - BL
+            x_prime = np.dot(rel, e_x)
+            y_prime = np.dot(rel, e_y)
+            return np.array([x_prime, y_prime])
+        
+        TL_local = to_local(TL)
+        TR_local = to_local(TR)
+        BR_local = to_local(BR)
+        BL_local = to_local(BL)
+        
+        print(f"Local coordinates:")
+        print(f"  TL' = {TL_local}")
+        print(f"  TR' = {TR_local}")
+        print(f"  BR' = {BR_local}")
+        print(f"  BL' = {BL_local}")
+        
+        # 3) Calculate dimensions in local coordinate system
+        w_bot = BR_local[0] - BL_local[0]  # bottom width
+        w_top = TR_local[0] - TL_local[0]  # top width
+        h_left = TL_local[1] - BL_local[1]  # left height
+        h_right = TR_local[1] - BR_local[1]  # right height
+        
+        print(f"Local dimensions:")
+        print(f"  w_bot = {w_bot:.1f}, w_top = {w_top:.1f}")
+        print(f"  h_left = {h_left:.1f}, h_right = {h_right:.1f}")
+        
+        # 4) Calculate side slopes (tangent of angle relative to base)
+        x_diff_L = abs(TL_local[0] - BL_local[0])
+        x_diff_R = abs(TR_local[0] - BR_local[0])
+        
+        # Prevent division by zero, cap at reasonable max slope
+        m_L = abs(h_left / max(x_diff_L, 1e-3)) if x_diff_L > 1e-3 else 10.0
+        m_R = abs(h_right / max(x_diff_R, 1e-3)) if x_diff_R > 1e-3 else 10.0
+        
+        # Cap slopes at reasonable maximum
+        m_L = min(m_L, 10.0)
+        m_R = min(m_R, 10.0)
+        
+        print(f"Side slopes:")
+        print(f"  m_L = {m_L:.2f}, m_R = {m_R:.2f}")
+        
+        # 5) Calculate horizontal expansion needed for top
+        delta_x = (w_bot - w_top) / 2.0
+        
+        # 6) Calculate vertical expansion using geometric slope analysis
+        # Use conservative approach (worst case slope)
+        delta_H_conservative = max(abs(m_L), abs(m_R)) * delta_x
+        # Use averaged approach
+        delta_H_averaged = (abs(m_L) + abs(m_R)) / 2.0 * delta_x
+        
+        # Choose conservative approach for better results
+        delta_H = delta_H_conservative
+        
+        print(f"Perspective correction calculation:")
+        print(f"  Horizontal expansion: delta_x = {delta_x:.1f}")
+        print(f"  Vertical correction: delta_H = {delta_H:.1f}")
+        print(f"  Conservative vs Averaged: {delta_H_conservative:.1f} vs {delta_H_averaged:.1f}")
+
+        # 7) ENHANCED: Calculate proper rectangle with edge averaging and rotation correction
+        
+        # DEBUGGING: Add option to disable averaging temporarily
+        use_edge_averaging = False  # Set to False to debug deformation
+        apply_rotation_correction = False  # Set to False to disable rotation
+        
+        if use_edge_averaging:
+            # Average opposite edges for better alignment
+            w_avg = (w_bot + w_top) / 2.0
+            h_avg = (abs(h_left) + abs(h_right)) / 2.0
+            
+            print(f"Edge averaging ENABLED:")
+            print(f"  Original: w_bot={w_bot:.1f}, w_top={w_top:.1f}")
+            print(f"  Original: h_left={h_left:.1f}, h_right={h_right:.1f}")
+            print(f"  Averaged: w_avg={w_avg:.1f}, h_avg={h_avg:.1f}")
+            
+            W = int(abs(w_avg))
+            base_height = h_avg + delta_H
+        else:
+            # Use original method (no averaging)
+            print(f"Edge averaging DISABLED (using original method):")
+            print(f"  Using: w_bot={w_bot:.1f}, max(h_left, h_right)={max(abs(h_left), abs(h_right)):.1f}")
+            
+            W = int(abs(w_bot))
+            base_height = max(abs(h_left), abs(h_right)) + delta_H
+        
+        # Fine-tuning multiplier for better perception
+        scale_y = 1.05  # Adjust this for fine-tuning (1.0-1.2 range)
+        
+        # Add 10% offset + scale multiplier
+        height_offset = base_height * 0.10
+        H = int((base_height + height_offset) * scale_y)
+        
+        print(f"Final dimensions calculation:")
+        print(f"  Base calculation: W={W}, H_base={int(base_height)}")
+        print(f"  10% height offset: +{height_offset:.1f}")
+        print(f"  Scale_y multiplier: {scale_y}")
+        print(f"  Final enhanced: W={W}, H={H} (ratio {W/H:.3f})")
+
+        # 8) ROTATION CORRECTION: Ensure alignment to viewport axes
+        # Calculate rotation angle of bottom edge relative to horizontal
+        bottom_vector = BR - BL
+        rotation_angle = np.arctan2(bottom_vector[1], bottom_vector[0])  # in radians
+        rotation_degrees = np.degrees(rotation_angle)
+        
+        print(f"Rotation analysis:")
+        print(f"  Bottom edge vector: {bottom_vector}")
+        print(f"  Rotation angle: {rotation_degrees:.2f}°")
+        
+        # If rotation is significant (> 2 degrees), apply correction
+        should_apply_rotation = abs(rotation_degrees) > 2.0 and apply_rotation_correction
+        
+        if should_apply_rotation:
+            print(f"  Applying rotation correction: {-rotation_degrees:.2f}°")
+            
+            # Create rotation matrix
+            rotation_matrix = cv2.getRotationMatrix2D(
+                center=(W/2, H/2),  # rotate around center
+                angle=-rotation_degrees,  # negative to correct
+                scale=1.0
+            )
+        else:
+            if not apply_rotation_correction:
+                print(f"  Rotation correction DISABLED")
+            else:
+                print(f"  Rotation is minimal, no correction needed")
+            rotation_matrix = None
+            should_apply_rotation = False
+
+        # 8) Check for manual dimensions override
+        manual_width, manual_height = self.viewport.get_quad_manual_dimensions()
+        
+        if manual_width and manual_height:
+            # Use manual dimensions (in mm, convert to pixels)
+            print(f"Manual override: {manual_width}mm × {manual_height}mm")
+            if self.pixels_per_mm:
+                W = max(1, int(round(manual_width * self.pixels_per_mm)))
+                H = max(1, int(round(manual_height * self.pixels_per_mm)))
+                print(f"Manual dimensions in pixels: {W}x{H}")
+            else:
+                print("Warning: No calibration found, using manual dimensions as pixel values")
+                W = max(1, int(round(manual_width)))
+                H = max(1, int(round(manual_height)))
+        
+        print(f"Final enhanced-geometry dimensions: {W}x{H} (ratio {W/H:.3f})")
+        
+        # 5) Build destination rectangle using REAL proportions
+        # This preserves the actual shape instead of arbitrary dimensions
+        dst = np.array([
+            [0, 0],
+            [W - 1, 0], 
+            [W - 1, H - 1],
+            [0, H - 1]
+        ], dtype=np.float32)
+
         try:
             qimg = self.viewport._pixmap.toImage().convertToFormat(QtGui.QImage.Format.Format_RGBA8888)
             w0, h0 = qimg.width(), qimg.height()
@@ -3005,17 +3843,41 @@ class MainWindow(QtWidgets.QMainWindow):
             arr2d = np.frombuffer(buf, dtype=np.uint8).reshape((h0, bpl))
             rgba = arr2d[:, : w0 * 4].reshape((h0, w0, 4))
             bgr = cv2.cvtColor(rgba, cv2.COLOR_RGBA2BGR)
+            
+            # Apply homography transformation
             M = cv2.getPerspectiveTransform(src, dst)
             warped = cv2.warpPerspective(bgr, M, (W, H))
+            
+            # Apply rotation correction if needed
+            if should_apply_rotation and rotation_matrix is not None:
+                print(f"Applying post-warp rotation correction: {-rotation_degrees:.2f}°")
+                warped = cv2.warpAffine(warped, rotation_matrix, (W, H), 
+                                       borderMode=cv2.BORDER_CONSTANT, 
+                                       borderValue=(0, 0, 0))
+            
             rgba = cv2.cvtColor(warped, cv2.COLOR_BGR2RGBA)
             h2, w2, _ = rgba.shape
+
+            print(f"Enhanced Variant S rectification:")
+            print(f"  Original image: {w0}x{h0}")
+            print(f"  Target dimensions: {W}x{H}")
+            print(f"  Warped result: {w2}x{h2}")
+            print(f"  Aspect ratios: original={w0/h0:.3f}, target={W/H:.3f}, result={w2/h2:.3f}")
+            if should_apply_rotation:
+                print(f"  Rotation correction applied: {-rotation_degrees:.2f}°")
+            
             qimg2 = QtGui.QImage(rgba.data, w2, h2, QtGui.QImage.Format.Format_RGBA8888).copy()
-            # set rectified image state and load
             self.image_rectified = qimg2.copy()
-            self.viewport.load_image(qimg2)
-            # clear quad selection after successful rectify
+            self.viewport.load_image(qimg2, preserve_dimensions=True)  # Keep exact rectified size
+            # Save rectified image to application working directory
+            try:
+                out_path = os.path.join(os.getcwd(), 'ract.temp.png')
+                saved = qimg2.save(out_path, 'PNG')
+                if saved and hasattr(self, 'status'):
+                    self.status.showMessage(f'Rectified saved: {out_path}')
+            except Exception as save_err:
+                print(f"Failed to save ract.temp.png: {save_err}")
             self.viewport.quad = None
-            # enable Add Contour only if pixels_per_mm already set
             if self.pixels_per_mm is not None:
                 self._enable_contour_actions(True)
         except Exception as e:
@@ -3181,6 +4043,10 @@ class STLPreviewWidget(QOpenGLWidget if OPENGL_AVAILABLE else QtWidgets.QWidget)
             # OpenGL is available - use proper 3D rendering
             self.vertices = []
             self.faces = []
+            # Background image support
+            self.bg_qimage = None
+            self.bg_pixels_per_mm = None
+            self.bg_texture = None
         
     def set_mesh(self, mesh):
         self.mesh = mesh
@@ -3189,6 +4055,162 @@ class STLPreviewWidget(QOpenGLWidget if OPENGL_AVAILABLE else QtWidgets.QWidget)
             self.vertices = mesh.vertices.flatten().astype('float32')
             self.faces = mesh.faces.flatten().astype('uint32')
         self.update()
+
+    def set_background_image(self, qimage, pixels_per_mm=None):
+        """Set background image (Qt QImage) and pixels_per_mm used to map image size to mesh coords.
+        Only used for preview (not export)."""
+        if qimage is None:
+            self.bg_qimage = None
+            self.bg_pixels_per_mm = None
+            if self.bg_texture is not None:
+                try:
+                    # Clean up OpenGL texture if it exists
+                    if isinstance(self.bg_texture, int):
+                        glDeleteTextures(1, [self.bg_texture])
+                except Exception:
+                    pass
+                self.bg_texture = None
+            self.update()
+            return
+
+        # Accept QPixmap, QImage, or numpy array (as HxWx3/4)
+        if isinstance(qimage, QtGui.QPixmap):
+            qimage = qimage.toImage()
+        
+        self.bg_qimage = qimage
+        self.bg_pixels_per_mm = pixels_per_mm
+
+        # Clear existing texture
+        if self.bg_texture is not None:
+            try:
+                if isinstance(self.bg_texture, int):
+                    glDeleteTextures(1, [self.bg_texture])
+            except Exception:
+                pass
+            self.bg_texture = None
+
+        # Create texture immediately if OpenGL context is current
+        if OPENGL_AVAILABLE and self.bg_qimage is not None:
+            try:
+                if QtGui.QOpenGLContext.currentContext() is not None:
+                    print("Creating texture immediately - context available")
+                    self._create_bg_texture()
+                else:
+                    print("Cannot create texture now - no OpenGL context, will create in paintGL")
+            except Exception as e:
+                print(f"Immediate texture creation failed: {e}")
+        
+        self.update()
+
+    def _create_bg_texture(self):
+        """Create OpenGL texture from bg_qimage using pure OpenGL calls"""
+        if not OPENGL_AVAILABLE or self.bg_qimage is None:
+            print(f"Cannot create texture: OPENGL_AVAILABLE={OPENGL_AVAILABLE}, bg_qimage={self.bg_qimage is not None}")
+            return
+            
+        try:
+            if QtGui.QOpenGLContext.currentContext() is None:
+                print("No current OpenGL context!")
+                return
+                
+            print(f"Creating texture from image: {self.bg_qimage.width()}x{self.bg_qimage.height()}")
+            
+            # TRY SIMPLE TEST TEXTURE FIRST
+            # Create a simple 2x2 test pattern to see if textures work at all
+            test_texture = True
+            
+            if test_texture:
+                print("Creating simple test texture instead of image")
+                # Generate simple texture ID
+                texture_ids = glGenTextures(1)
+                if hasattr(texture_ids, '__iter__'):
+                    texture_id = int(texture_ids[0])
+                else:
+                    texture_id = int(texture_ids)
+                print(f"Generated test texture ID: {texture_id}")
+                
+                glBindTexture(GL_TEXTURE_2D, texture_id)
+                
+                # Create simple 2x2 red/white checkerboard pattern
+                import array
+                test_data = array.array('B', [
+                    255, 0, 0,    255, 255, 255,  # Red, White
+                    255, 255, 255,    255, 0, 0   # White, Red
+                ])
+                
+                # Set texture parameters
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST)
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST)
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE)
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE)
+                
+                # Upload test data
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 2, 2, 0, GL_RGB, GL_UNSIGNED_BYTE, test_data.tobytes())
+                
+                glBindTexture(GL_TEXTURE_2D, 0)
+                self.bg_texture = texture_id
+                print(f"Test texture created with ID: {texture_id}")
+                return
+                
+            # ORIGINAL IMAGE TEXTURE CODE (skipped for now)            
+            # Convert QImage to RGB format that OpenGL can use
+            original_format = self.bg_qimage.format()
+            img = self.bg_qimage.convertToFormat(QtGui.QImage.Format_RGB888)
+            print(f"Converted image format from {original_format} to RGB888")
+            
+            # Get image data as bytes
+            width = img.width()
+            height = img.height()
+            bytes_per_line = img.bytesPerLine()
+            expected_bytes = width * height * 3  # RGB = 3 bytes per pixel
+            
+            # Get raw pointer to image data
+            img_data = img.bits()
+            actual_size = img.sizeInBytes() if hasattr(img, 'sizeInBytes') else (height * bytes_per_line)
+            
+            print(f"Image data: {width}x{height}, bytes_per_line={bytes_per_line}, expected={expected_bytes}, actual={actual_size}")
+            
+            # Generate OpenGL texture using pure GL calls
+            texture_ids = glGenTextures(1)
+            # Convert numpy array to int if necessary
+            if hasattr(texture_ids, '__iter__'):
+                texture_id = int(texture_ids[0])
+            else:
+                texture_id = int(texture_ids)
+            print(f"Generated texture ID: {texture_id} (type: {type(texture_id)})")
+            
+            glBindTexture(GL_TEXTURE_2D, texture_id)
+            
+            # Set texture parameters
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR)
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE)
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE)
+            
+            # Upload texture data
+            print(f"Uploading texture data to GPU...")
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, width, height, 0, GL_RGB, GL_UNSIGNED_BYTE, img_data)
+            
+            # Check for OpenGL errors
+            error = glGetError()
+            if error != GL_NO_ERROR:
+                print(f"OpenGL error after texture upload: {error}")
+                self.bg_texture = None
+                return
+            else:
+                print("Texture upload successful, no OpenGL errors")
+            
+            glBindTexture(GL_TEXTURE_2D, 0)  # Unbind
+            
+            # Store texture ID instead of QOpenGLTexture object
+            self.bg_texture = texture_id
+            print(f"Texture created successfully with ID: {texture_id}")
+            
+        except Exception as e:
+            print(f"Texture creation failed: {e}")
+            import traceback
+            traceback.print_exc()
+            self.bg_texture = None
         
     def initializeGL(self):
         global OPENGL_AVAILABLE
@@ -3219,6 +4241,16 @@ class STLPreviewWidget(QOpenGLWidget if OPENGL_AVAILABLE else QtWidgets.QWidget)
             glEnable(GL_BLEND)
             glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
             
+            # Enable textures for background plane
+            try:
+                glEnable(GL_TEXTURE_2D)
+            except Exception:
+                pass
+            
+            # Create background texture if image is ready
+            if self.bg_qimage is not None and self.bg_texture is None:
+                self._create_bg_texture()
+            
             # Check for OpenGL errors
             error = glGetError()
             if error != GL_NO_ERROR:
@@ -3248,6 +4280,11 @@ class STLPreviewWidget(QOpenGLWidget if OPENGL_AVAILABLE else QtWidgets.QWidget)
             return
             
         try:
+            # Create background texture if needed and context is available
+            if self.bg_qimage is not None and self.bg_texture is None:
+                print("Creating texture in paintGL - context now available")
+                self._create_bg_texture()
+            
             # Clear screen with visible color
             glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
             
@@ -3265,6 +4302,10 @@ class STLPreviewWidget(QOpenGLWidget if OPENGL_AVAILABLE else QtWidgets.QWidget)
             glTranslatef(0.0, 0.0, zoom_distance)
             glRotatef(self.rotation_x, 1.0, 0.0, 0.0)
             glRotatef(self.rotation_y, 0.0, 1.0, 0.0)
+            
+            # Create background texture if needed and context is ready
+            if self.bg_qimage is not None and self.bg_texture is None:
+                self._create_bg_texture()
             
             # If we have mesh data, draw it with colors for layers
             if self.mesh and hasattr(self.mesh, 'vertices') and hasattr(self.mesh, 'faces'):
@@ -3315,6 +4356,128 @@ class STLPreviewWidget(QOpenGLWidget if OPENGL_AVAILABLE else QtWidgets.QWidget)
                 scaled_vertices = centered_vertices * scale
             else:
                 scaled_vertices = centered_vertices
+
+            # If we have a background texture/image, draw it as a 3D base object
+            try:
+                if self.bg_qimage is not None and self.bg_pixels_per_mm is not None:
+                    print(f"Drawing background base: image {self.bg_qimage.width()}x{self.bg_qimage.height()}, ppm={self.bg_pixels_per_mm}")
+                    
+                    # Calculate base object size in mm using image dimensions and scale
+                    img_width_px = self.bg_qimage.width()
+                    img_height_px = self.bg_qimage.height()
+                    
+                    # Convert to mm using pixels_per_mm
+                    base_width_mm = img_width_px / self.bg_pixels_per_mm
+                    base_height_mm = img_height_px / self.bg_pixels_per_mm
+                    base_thickness_mm = 0.1  # Only 0.1mm thick base object
+                    
+                    print(f"Base size in mm: {base_width_mm:.2f} x {base_height_mm:.2f} x {base_thickness_mm:.2f}")
+                    
+                    # Scale base to match mesh scaling 
+                    if max_extent > 0:
+                        scale_factor = 3.0 / max_extent  # Same scaling as mesh
+                        base_width_scaled = base_width_mm * scale_factor
+                        base_height_scaled = base_height_mm * scale_factor
+                        base_thickness_scaled = base_thickness_mm * scale_factor
+                    else:
+                        base_width_scaled = base_width_mm * 0.1  # Fallback scaling
+                        base_height_scaled = base_height_mm * 0.1
+                        base_thickness_scaled = base_thickness_mm * 0.1
+                    
+                    # Position base object 1mm below first contour (Z=0 for mesh)
+                    # Gap of 1mm between base top and mesh bottom
+                    gap_mm = 1.0  # 1mm gap
+                    gap_scaled = gap_mm * scale_factor if max_extent > 0 else gap_mm * 0.1
+                    
+                    z_top = -gap_scaled  # Top of base 1mm below mesh
+                    z_bottom = z_top - base_thickness_scaled  # Bottom of base
+                    
+                    half_w = base_width_scaled / 2
+                    half_h = base_height_scaled / 2
+                    
+                    print(f"Drawing base: size={base_width_scaled:.2f}x{base_height_scaled:.2f}x{base_thickness_scaled:.2f}, z={z_bottom:.2f} to {z_top:.2f}")
+
+                    # Test simple texture binding first
+                    print(f"DEBUG: bg_texture = {self.bg_texture}, type = {type(self.bg_texture)}")
+                    
+                    # Force texture to work - try simpler approach
+                    texture_works = False
+                    if self.bg_texture is not None:
+                        try:
+                            # Simple test - just try to bind
+                            glEnable(GL_TEXTURE_2D)
+                            glBindTexture(GL_TEXTURE_2D, int(self.bg_texture))
+                            
+                            # Test if texture exists
+                            if glIsTexture(int(self.bg_texture)):
+                                print("Texture exists and is valid!")
+                                texture_works = True
+                            else:
+                                print("Texture ID is not valid!")
+                                
+                        except Exception as e:
+                            print(f"Texture test failed: {e}")
+
+                    # Draw top surface - SIMPLIFIED to avoid OpenGL errors
+                    # Disable texture completely for now to test yellow surface
+                    glDisable(GL_TEXTURE_2D)
+                    glBindTexture(GL_TEXTURE_2D, 0)
+                    glColor4f(1.0, 1.0, 0.0, 1.0)  # BRIGHT YELLOW 
+                    
+                    # Draw the quad WITHOUT texture coordinates
+                    glBegin(GL_QUADS)
+                    glVertex3f(-half_w, -half_h, z_top)
+                    glVertex3f(half_w, -half_h, z_top)
+                    glVertex3f(half_w, half_h, z_top)
+                    glVertex3f(-half_w, half_h, z_top)
+                    glEnd()
+                    
+                    # Draw sides without texture in separate block
+                    glColor4f(0.7, 0.7, 0.7, 1.0)  # Darker gray for sides
+                    glBegin(GL_QUADS)
+                    
+                    # Bottom surface
+                    glVertex3f(-half_w, -half_h, z_bottom)
+                    glVertex3f(-half_w, half_h, z_bottom)
+                    glVertex3f(half_w, half_h, z_bottom)
+                    glVertex3f(half_w, -half_h, z_bottom)
+                    
+                    # Side surfaces
+                    # Front
+                    glVertex3f(-half_w, -half_h, z_bottom)
+                    glVertex3f(half_w, -half_h, z_bottom)
+                    glVertex3f(half_w, -half_h, z_top)
+                    glVertex3f(-half_w, -half_h, z_top)
+                    
+                    # Back
+                    glVertex3f(-half_w, half_h, z_top)
+                    glVertex3f(half_w, half_h, z_top)
+                    glVertex3f(half_w, half_h, z_bottom)
+                    glVertex3f(-half_w, half_h, z_bottom)
+                    
+                    # Left
+                    glVertex3f(-half_w, -half_h, z_bottom)
+                    glVertex3f(-half_w, -half_h, z_top)
+                    glVertex3f(-half_w, half_h, z_top)
+                    glVertex3f(-half_w, half_h, z_bottom)
+                    
+                    # Right
+                    glVertex3f(half_w, -half_h, z_top)
+                    glVertex3f(half_w, -half_h, z_bottom)
+                    glVertex3f(half_w, half_h, z_bottom)
+                    glVertex3f(half_w, half_h, z_top)
+                    
+                    glEnd()
+
+                    print("Base object drawn successfully")
+
+                    # Clean up texture state
+                    glBindTexture(GL_TEXTURE_2D, 0)
+                    glDisable(GL_TEXTURE_2D)
+                            
+            except Exception as e:
+                print(f"Background base drawing error: {e}")
+                # Continue without background
             
             # Enable smooth shading
             glShadeModel(GL_SMOOTH)
@@ -3323,6 +4486,15 @@ class STLPreviewWidget(QOpenGLWidget if OPENGL_AVAILABLE else QtWidgets.QWidget)
             glEnable(GL_BLEND)
             glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
             glEnable(GL_DEPTH_TEST)
+            
+            # Apply 180° rotation around X axis to flip mesh upright
+            # This makes the mesh "stand" on the background base object instead of hanging
+            glPushMatrix()
+            glRotatef(180.0, 1.0, 0.0, 0.0)  # Rotate 180° around X axis
+            
+            # Move mesh to sit exactly on top of base object
+            # Base object top is at Z=0, so mesh should start from Z=0
+            glTranslatef(0.0, 0.0, 0.0)  # Mesh sits directly on base top surface
             
             # Generate distinct colors for each object/layer
             def get_object_color(layer_idx):
@@ -3417,8 +4589,13 @@ class STLPreviewWidget(QOpenGLWidget if OPENGL_AVAILABLE else QtWidgets.QWidget)
                     
             glEnd()
             
+            # Restore matrix after mesh rotation
+            glPopMatrix()
+            
         except Exception as e:
             print(f"Error drawing mesh: {e}")
+            # Restore matrix even if error occurred
+            glPopMatrix()
             # Fallback to test cube if mesh drawing fails
             self.draw_test_cube()
     
@@ -3714,6 +4891,11 @@ class STLPreviewWindow(QtWidgets.QDialog):
         
     def set_contours(self, contours, pixels_per_mm=None, hidden_layers=None):
         """Generate STL mesh from contours"""
+        # Optionally accept a viewport image passed via kwargs in contours tuple
+        viewport_image = None
+        if isinstance(contours, tuple) and len(contours) == 2:
+            contours, viewport_image = contours
+
         if not contours or not pixels_per_mm:
             self.info_label.setText("No contours or calibration available")
             if not OPENGL_AVAILABLE and hasattr(self.preview_widget, 'setPlainText'):
@@ -3727,6 +4909,20 @@ class STLPreviewWindow(QtWidgets.QDialog):
                 
                 if OPENGL_AVAILABLE and hasattr(self.preview_widget, 'set_mesh'):
                     self.preview_widget.set_mesh(mesh)
+                    # If we have a viewport image and pixels_per_mm, set it as background plane for preview only
+                    try:
+                        if viewport_image is not None:
+                            # viewport_image expected to be QImage or QPixmap
+                            self.preview_widget.set_background_image(viewport_image, pixels_per_mm)
+                        else:
+                            # Try to fetch viewport snapshot from main window parent
+                            main_window = self.parent()
+                            if main_window and hasattr(main_window, 'viewport') and hasattr(main_window.viewport, 'get_viewport_snapshot'):
+                                snap = main_window.viewport.get_viewport_snapshot()
+                                if snap is not None:
+                                    self.preview_widget.set_background_image(snap, pixels_per_mm)
+                    except Exception:
+                        pass
                 elif not OPENGL_AVAILABLE and hasattr(self.preview_widget, 'setPlainText'):
                     # Update text preview with mesh info
                     mesh_info = f"STL Mesh Information:\n\n"
@@ -3770,11 +4966,11 @@ class STLPreviewWindow(QtWidgets.QDialog):
             is_hidden = layer_idx in hidden_layers
             opacity = 0.1 if is_hidden else 0.9
             
-            # Convert contour points to mm coordinates
+            # Convert contour points to mm coordinates with Y-axis mirroring
             points_mm = []
             for pt in contour:
                 x_mm = pt.x() / pixels_per_mm
-                y_mm = pt.y() / pixels_per_mm
+                y_mm = -pt.y() / pixels_per_mm  # Mirror Y axis for STL export
                 points_mm.append([x_mm, y_mm])
                 
             if len(points_mm) < 3:
