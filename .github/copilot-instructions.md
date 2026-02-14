@@ -27,6 +27,8 @@ Key, discoverable project rules and patterns (do not change without tests)
 Developer workflows & conventions
 - Commit messages: imperative, ≤72 chars, start with scope (examples): `ui: add loupe to Set Size`, `stl: extrude contours 1mm stacked`.
 - RECORD_CHANGE.md entry format (prepend): UTC timestamp, short description, impacted files.
+- Application icon: Use `app_icon.png` for EXE builds with `--icon=app_icon.png` parameter.
+- EXE build command: `pyinstaller --onefile --windowed --name "ImageRectifierRuler" --icon=app_icon.png --hidden-import=OpenGL --hidden-import=OpenGL.GL --hidden-import=OpenGL.arrays --hidden-import=OpenGL_accelerate app.py`
 - All UI messages must match the short phrases in `project-prompt.txt` (examples):
   - "Rectify the image first."
   - "Set Size to calibrate scale before adding contours."
@@ -38,6 +40,7 @@ Integration points & external dependencies
 - NumPy — all pixel/math transforms and coordinate conversions (px ↔ mm).
 - Shapely — polygon validity checks (self-intersection, area thresholds) and optional boolean ops.
 - trimesh — triangulation and mesh construction for STL (fast, robust). If unavailable, fall back to ear-clipping.
+- PyOpenGL — 3D preview widget with OpenGL context. Bundle in EXE build with `--hidden-import=OpenGL --hidden-import=OpenGL.GL --hidden-import=OpenGL.arrays --hidden-import=OpenGL_accelerate` to ensure compatibility on all systems.
 
 Performance & UX constraints to respect
 - Target: smooth viewport up to ~12 MP images and ~500 total polygon vertices without lag.

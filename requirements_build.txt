@@ -1,0 +1,24 @@
+# Core GUI framework
+PySide6>=6.5.0
+
+# Image processing and computer vision
+opencv-python>=4.8.0
+numpy>=1.24.0
+Pillow>=10.0.0
+
+# Geometry processing
+shapely>=2.0.0
+
+# 3D mesh processing
+trimesh>=3.20.0
+
+# OpenGL for 3D rendering
+PyOpenGL>=3.1.6
+PyOpenGL-accelerate>=3.1.6
+
+# Build tool for creating EXE
+pyinstaller>=5.10.0
+
+# Optional dependencies for better mesh processing
+networkx>=3.0
+scipy>=1.10.0
